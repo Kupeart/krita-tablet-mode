@@ -10,6 +10,9 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QDebug>
+#include <QFontInfo>
+#include <QScreen>
 #include <QDockWidget>
 #include <QEvent>
 #include <QMainWindow>
@@ -169,6 +172,17 @@ void Controller::enable()
     relayout();
     m_timer.start(150);
     tick();
+    qInfo().noquote() << QString("TabletMode: on (window %1x%2, top bar %3x%4, strip %5x%6)")
+                         .arg(m_host->width()).arg(m_host->height())
+                         .arg(m_top->width()).arg(m_top->height()).arg(m_strip->width()).arg(m_strip->height());
+    const QFont f = QApplication::font();
+    QScreen *scr = q->screen();
+    qInfo().noquote() << QString("TabletMode: font pt %1 px %2 (info pt %3 px %4), logical dpi %5, physical dpi %6, "
+                                 "ratio %7, screen %8x%9, full screen %10")
+                         .arg(f.pointSizeF()).arg(f.pixelSize()).arg(QFontInfo(f).pointSizeF()).arg(QFontInfo(f).pixelSize())
+                         .arg(scr ? scr->logicalDotsPerInch() : 0).arg(scr ? scr->physicalDotsPerInch() : 0)
+                         .arg(q->devicePixelRatioF()).arg(scr ? scr->size().width() : 0).arg(scr ? scr->size().height() : 0)
+                         .arg(q->isFullScreen() ? "yes" : "no");
 }
 
 void Controller::disable()
@@ -206,6 +220,7 @@ void Controller::disable()
     }
     m_saved = Saved();
     setSettingBool("active", false);
+    qInfo().noquote() << QString("TabletMode: off (menu bar %1)").arg(q->menuBar()->isHidden() ? "hidden" : "shown");
 }
 
 void Controller::requestExit()
@@ -369,7 +384,24 @@ void Controller::tick()
     if (doc && !m_hadDoc && settingBool("fullscreen", true) && window() && !window()->isFullScreen()) {
         window()->showFullScreen();
     }
+    if (doc != nullptr && !m_hadDoc) m_fullScreenRetries = 0;
     m_hadDoc = doc != nullptr;
+#ifdef Q_OS_ANDROID
+    // Android brings its status and navigation bars back when a dialog (e.g. New Image) closes, while Qt
+    // still believes the window is full screen: ask again. A few tries only, so a refusal cannot flicker.
+    QMainWindow *q = window();
+    if (m_ticks % 10 == 0 && q && q->screen() && settingBool("fullscreen", true) && !QApplication::activeModalWidget()) {
+        const bool covered = q->height() < q->screen()->size().height() - 4;
+        if (covered && m_fullScreenRetries < 3) {
+            ++m_fullScreenRetries;
+            qInfo().noquote() << QString("TabletMode: full screen again (window %1x%2)").arg(q->width()).arg(q->height());
+            q->setWindowState(q->windowState() & ~Qt::WindowFullScreen);
+            q->showFullScreen();
+        } else if (!covered) {
+            m_fullScreenRetries = 0;
+        }
+    }
+#endif
 }
 
 }

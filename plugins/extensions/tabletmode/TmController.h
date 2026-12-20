@@ -63,6 +63,7 @@ private:
     bool m_dirty = false;
     bool m_hadDoc = false;
     int m_ticks = 0;
+    int m_fullScreenRetries = 0;
     QString m_palSig;
     QTimer m_timer;
 

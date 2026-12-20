@@ -5,6 +5,7 @@
 #include "TmSettings.h"
 
 #include <QApplication>
+#include <QFontInfo>
 #include <QPainter>
 #include <QPalette>
 #include <QtMath>
@@ -63,7 +64,8 @@ QColor mix(const QColor &a, const QColor &b, qreal t)
 
 qreal basePt()
 {
-    const qreal pt = QApplication::font().pointSizeF();
+    // QFontInfo, not QFont: on Android Krita gives its font in pixels, and then QFont's point size is -1
+    const qreal pt = QFontInfo(QApplication::font()).pointSizeF();
     return pt > 0 ? pt : 9.0;
 }
 
