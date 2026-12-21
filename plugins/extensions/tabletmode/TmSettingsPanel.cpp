@@ -288,20 +288,49 @@ void Settings::toolGroups(QVBoxLayout *lay)
 void Settings::check(QVBoxLayout *lay, const QString &text, const QString &key, bool def,
                      std::function<void()> after)
 {
-    auto *cb = new QCheckBox(text);
-    cb->setStyleSheet(QStringLiteral("QCheckBox { color: %1; min-height: 34px; spacing: 10px; }"
-                                     "QCheckBox::indicator { width: 22px; height: 22px; }")
-                          .arg(Theme::rgba(theme().text)));
+    // the text is a label beside the box that wraps: a check box's own text never wraps, and one long
+    // line made the whole page wider than the panel (cut off on the right, seen on Android)
+    auto *row = new QWidget();
+    auto *h = new QHBoxLayout(row);
+    h->setContentsMargins(0, 0, 0, 0);
+    h->setSpacing(10);
+    auto *cb = new QCheckBox();
+    cb->setAccessibleName(text);
+    cb->setObjectName(QStringLiteral("tmSetBox_") + key);
+    cb->setStyleSheet(QStringLiteral("QCheckBox { min-height: 34px; }"
+                                     "QCheckBox::indicator { width: 22px; height: 22px; }"));
     cb->setChecked(settingBool(key, def));
     connect(cb, &QCheckBox::toggled, this, [key, after](bool v) {
         setSettingBool(key, v);
         if (after) after();
     });
-    lay->addWidget(cb);
+    auto *lab = new QLabel(text);
+    lab->setWordWrap(true);
+    lab->setObjectName(QStringLiteral("tmSetText_") + key);
+    lab->setStyleSheet(QStringLiteral("color: %1;").arg(Theme::rgba(theme().text)));
+    lab->setProperty("tmToggles", QVariant::fromValue<QObject *>(cb));   // a tap on the text ticks the box
+    lab->installEventFilter(this);
+    h->addWidget(cb, 0, Qt::AlignTop);
+    h->addWidget(lab, 1);
+    lay->addWidget(row);
 }
 
 bool Settings::eventFilter(QObject *obj, QEvent *ev)
 {
+    if (ev->type() == QEvent::MouseButtonPress || ev->type() == QEvent::MouseButtonRelease) {
+        if (auto *cb = qobject_cast<QCheckBox *>(obj->property("tmToggles").value<QObject *>())) {
+            const QPoint gp = static_cast<QMouseEvent *>(ev)->globalPos();
+            if (ev->type() == QEvent::MouseButtonPress) {
+                obj->setProperty("tmPressAt", gp);
+            } else {
+                // a tap ticks the box; a drag that scrolled the page does not
+                const QPoint at = obj->property("tmPressAt").toPoint();
+                if (obj->property("tmPressAt").isValid() && (gp - at).manhattanLength() < 12) cb->toggle();
+                obj->setProperty("tmPressAt", QVariant());
+            }
+            return false;
+        }
+    }
     if (ev->type() == QEvent::Wheel && qobject_cast<QComboBox *>(obj)) {
         ev->ignore();               // the mouse wheel scrolls the page, it never changes a choice on the way
         return true;

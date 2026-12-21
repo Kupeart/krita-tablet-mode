@@ -181,6 +181,25 @@ def __main__(args):
         check("Actions > Settings opens the settings panel", ok and shown(host, "tmSettings") is not None)
         st = shown(host, "tmSettings")
         if st is not None:
+            # every row fits the panel: a long check-box text once made the page wider (cut off on Android)
+            areas = [a for a in st.findChildren(QScrollArea) if a.isVisible() and a.widget() is not None]
+            wide = [(a.widget().width(), a.viewport().width()) for a in areas if a.widget().width() > a.viewport().width() + 1]
+            check("settings page fits the panel width", areas and not wide, str(wide))
+            box, text = shown(host, "tmSetBox_performance"), shown(host, "tmSetText_performance")
+            if box is not None and text is not None:
+                for a in areas:
+                    a.ensureWidgetVisible(text)
+                wait(200)
+                before = box.isChecked()
+                tap("tmSetText_performance")
+                wait(300)
+                flipped = box.isChecked() != before
+                tap("tmSetText_performance")
+                wait(300)
+                check("a tap on a setting's text ticks its box (and again unticks it)",
+                      flipped and box.isChecked() == before)
+            else:
+                check("a tap on a setting's text ticks its box (and again unticks it)", False, "row not found")
             st.hide()
             wait(300)
         ok = run_action(host, "settings", "Panels")
