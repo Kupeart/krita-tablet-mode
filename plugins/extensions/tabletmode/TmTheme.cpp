@@ -325,6 +325,52 @@ void drawMark(QPainter &p, const QRectF &r, Mark m, const QColor &color)
     p.restore();
 }
 
+namespace {
+/// Remembers when the last tablet (pen) event went by, anywhere in the application.
+class PointerWatch : public QObject
+{
+public:
+    qint64 lastTablet = -100000;
+    QElapsedTimer clock;
+    PointerWatch() { clock.start(); }
+protected:
+    bool eventFilter(QObject *, QEvent *ev) override
+    {
+        switch (ev->type()) {
+        case QEvent::TabletPress: case QEvent::TabletMove: case QEvent::TabletRelease:
+            lastTablet = clock.elapsed();
+            break;
+        default:
+            break;
+        }
+        return false;
+    }
+};
+
+PointerWatch *pointerWatch()
+{
+    static PointerWatch *w = nullptr;
+    if (!w && qApp) {
+        w = new PointerWatch;
+        w->setParent(qApp);
+        qApp->installEventFilter(w);
+    }
+    return w;
+}
+}
+
+void watchPointers()
+{
+    pointerWatch();
+}
+
+bool fingerEvent(const QMouseEvent *e)
+{
+    if (e->source() == Qt::MouseEventNotSynthesized) return false;       // a mouse, or a pen on the desktop
+    PointerWatch *w = pointerWatch();
+    return !w || w->clock.elapsed() - w->lastTablet > 250;               // no pen event just before it
+}
+
 void setDropMark(QToolButton *b)
 {
     b->setIcon(icon(QStringLiteral("chevd")));
@@ -593,7 +639,7 @@ bool ContentDrag::eventFilter(QObject *obj, QEvent *ev)
     }
     if (t != QEvent::MouseButtonPress && t != QEvent::MouseMove && t != QEvent::MouseButtonRelease) return false;
     QMouseEvent *me = static_cast<QMouseEvent *>(ev);
-    if (me->source() != Qt::MouseEventNotSynthesized) return false;     // fingers: QScroller scrolls those
+    if (fingerEvent(me)) return false;                  // fingers: QScroller scrolls those
     const int y = me->globalPos().y();
     if (t == QEvent::MouseButtonPress && me->button() == Qt::LeftButton) {
         if (!m_down) {                          // an ignored press comes by again on the parent

@@ -356,7 +356,7 @@ void BrushView::mouseMoveEvent(QMouseEvent *e)
         startDrag(m_name);
         return;
     }
-    if (e->source() == Qt::MouseEventNotSynthesized) {       // fingers are scrolled by QScroller itself
+    if (!fingerEvent(e)) {                                   // fingers are scrolled by QScroller itself
         QScrollBar *bar = verticalScrollBar();
         bar->setValue(bar->value() - (e->pos().y() - m_last.y()));
     }

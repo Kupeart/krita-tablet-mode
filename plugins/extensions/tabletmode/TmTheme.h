@@ -20,6 +20,7 @@
 class QAbstractButton;
 class QAbstractScrollArea;
 class QMenu;
+class QMouseEvent;
 class QPainter;
 class QPainterPath;
 
@@ -88,6 +89,14 @@ enum class Mark { Check, Right, Down, Hook };
 void drawMark(QPainter &p, const QRectF &r, Mark m, const QColor &color);
 /// A chevron on the right of a button's text, for buttons that open a list (instead of "  ▾").
 void setDropMark(QToolButton *b);
+
+/// True when a mouse event was made from a finger. Fingers are scrolled by QScroller; a pen or a mouse
+/// drag is scrolled by our own code. Not from the event's source alone: on Android a pen also arrives as a
+/// mouse event "synthesized by Qt" (from its tablet event), so it would look like a finger and nothing
+/// scrolled. A pen is told by the tablet event just before it.
+bool fingerEvent(const QMouseEvent *e);
+/// Starts watching tablet events for fingerEvent() (call once the mode is on; harmless to repeat).
+void watchPointers();
 
 /// A grip that moves its overlay (the given target) when dragged.
 class DragArea : public QWidget

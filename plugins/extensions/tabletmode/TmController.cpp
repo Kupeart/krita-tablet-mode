@@ -325,6 +325,7 @@ void Controller::enable()
     QMainWindow *q = window();
     if (active || !q) return;
     qwin = q;
+    watchPointers();                        // pen or finger, for the lists that scroll by drag
     reloadTheme();
     reloadSizes();
     clearIcons();
