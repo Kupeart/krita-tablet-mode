@@ -6,7 +6,38 @@ set(kritatabletmode_SOURCES
     TmTheme.cpp
     TmIcons.cpp
     TmTopBar.cpp
-    TmSideStrip.cpp
+    TmSidebar.cpp
+    TmKapi.cpp
+    TmWheel.cpp
+    TmPopup.cpp
+    TmPen.cpp
+    TmTrTouch.cpp
+    TmGestures.cpp
+    TmNodes.cpp
+    TmLayers.cpp
+    TmLayerMenus.cpp
+    TmDPad.cpp
+    TmMeasure.cpp
+    TmLasso.cpp
+    TmGradient.cpp
+    TmSmoothing.cpp
+    TmAfterStroke.cpp
+    TmDock.cpp
+    TmToolGroups.cpp
+    TmActions.cpp
+    TmPreviews.cpp
+    TmLibrary.cpp
+    TmBrushEditor.cpp
+    TmTlBridge.cpp
+    TmOnion.cpp
+    TmTimeline.cpp
+    TmDocks.cpp
+    TmFloatPanels.cpp
+    TmReference.cpp
+    TmNewDoc.cpp
+    TmGallery.cpp
+    TmSettingsPanel.cpp
+    TmDialogs.cpp
     )
 
 # The test bridge (simulated finger / pen input for the automatic tests) is left out of Android builds.
@@ -19,7 +50,7 @@ qt_add_resources(kritatabletmode_SOURCES
 )
 
 kis_add_library(kritatabletmode MODULE ${kritatabletmode_SOURCES})
-target_link_libraries(kritatabletmode kritaui Qt${QT_MAJOR_VERSION}::Svg)
+target_link_libraries(kritatabletmode kritaui kritalibkis Qt${QT_MAJOR_VERSION}::Svg Qt${QT_MAJOR_VERSION}::Sql)
 if (NOT ANDROID)
     target_link_libraries(kritatabletmode Qt${QT_MAJOR_VERSION}::Test)
     target_compile_definitions(kritatabletmode PRIVATE TM_TEST_BRIDGE)

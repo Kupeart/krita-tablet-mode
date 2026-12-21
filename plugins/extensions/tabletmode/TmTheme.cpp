@@ -3,11 +3,24 @@
  */
 #include "TmTheme.h"
 #include "TmSettings.h"
+#include "TmIcons.h"
 
+#include <QAbstractButton>
+#include <QAbstractScrollArea>
+#include <QAbstractSlider>
 #include <QApplication>
+#include <QComboBox>
 #include <QFontInfo>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPalette>
+#include <QPlainTextEdit>
+#include <QScrollBar>
+#include <QTextEdit>
+#include <QTouchEvent>
 #include <QtMath>
 
 namespace Tm {
@@ -122,7 +135,7 @@ QString Theme::qss() const
 {
     const Sizes &s = sizes();
     QString q = QStringLiteral(
-        "QFrame#tmPanel { background: %panel; border: 1px solid %edge; border-radius: 6px; }\n"
+        "QFrame[tmPanel=\"true\"] { background: %panel; border: 1px solid %edge; border-radius: 6px; }\n"
         "QLabel { color: %text; background: transparent; }\n"
         "QLabel, QToolButton, QCheckBox, QComboBox, QLineEdit, QListWidget { font-size: %fptpt; }\n"
         "QLabel[dim=\"true\"] { color: %dim; font-size: %smallpt; }\n"
@@ -180,6 +193,8 @@ Panel::Panel(QWidget *parent)
     : QFrame(parent)
 {
     setObjectName("tmPanel");
+    // subclasses give themselves their own object names, so the style keys on a property instead
+    setProperty("tmPanel", true);
     setStyleSheet(theme().qss());
     setAttribute(Qt::WA_StyledBackground, true);
 }
@@ -211,6 +226,429 @@ void keepInside(QWidget *widget, const QPoint &pos)
     const int x = qMax(0, qMin(pos.x(), par->width() - widget->width()));
     const int y = qMax(0, qMin(pos.y(), par->height() - widget->height()));
     widget->move(x, y);
+}
+
+
+QPainterPath roundedPath(const QRectF &rect, qreal r)
+{
+    QPainterPath path;
+    path.addRoundedRect(rect, r, r);
+    return path;
+}
+
+QPen pen(const QColor &color, qreal width, Qt::PenStyle style)
+{
+    QPen p(color);
+    p.setWidthF(width);
+    p.setStyle(style);
+    return p;
+}
+
+QMenu *touchMenu(QMenu *menu)
+{
+    menu->setStyleSheet(theme().menuQss());
+    return menu;
+}
+
+bool placed(const QWidget *w)
+{
+    return w && w->property("tmPlaced").toBool();
+}
+
+void setPlaced(QWidget *w, bool on)
+{
+    if (w) w->setProperty("tmPlaced", on);
+}
+
+// ------------------------------------------------------------------ TextButton, dim label
+
+TextButton::TextButton(const QString &text, const QString &tip, QWidget *parent, int height, bool chip)
+    : QToolButton(parent)
+{
+    setText(text);
+    setToolTip(tip.isEmpty() ? text : tip);
+    setFixedHeight(height);
+    setFocusPolicy(Qt::NoFocus);
+    setToolButtonStyle(Qt::ToolButtonTextOnly);
+    if (chip) setProperty("chip", QStringLiteral("true"));
+}
+
+QLabel *dimLabel(const QString &text, QWidget *parent)
+{
+    QLabel *lab = new QLabel(text, parent);
+    lab->setProperty("dim", QStringLiteral("true"));
+    lab->setAlignment(Qt::AlignCenter);
+    return lab;
+}
+
+void drawMark(QPainter &p, const QRectF &r, Mark m, const QColor &color)
+{
+    const qreal s = qMin(r.width(), r.height()) * 0.62;
+    const QRectF b(r.center().x() - s / 2, r.center().y() - s / 2, s, s);
+    auto at = [&b](qreal x, qreal y) { return QPointF(b.left() + x * b.width(), b.top() + y * b.height()); };
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing, true);
+    if (m == Mark::Right || m == Mark::Down) {
+        QPainterPath tri;
+        if (m == Mark::Right) {
+            tri.moveTo(at(0.3, 0.15));
+            tri.lineTo(at(0.8, 0.5));
+            tri.lineTo(at(0.3, 0.85));
+        } else {
+            tri.moveTo(at(0.15, 0.3));
+            tri.lineTo(at(0.85, 0.3));
+            tri.lineTo(at(0.5, 0.8));
+        }
+        tri.closeSubpath();
+        p.setPen(Qt::NoPen);
+        p.setBrush(color);
+        p.drawPath(tri);
+    } else {
+        QPen pen(color, qMax<qreal>(1.5, s / 7.0), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        p.setPen(pen);
+        p.setBrush(Qt::NoBrush);
+        QPainterPath path;
+        if (m == Mark::Check) {
+            path.moveTo(at(0.12, 0.55));
+            path.lineTo(at(0.4, 0.82));
+            path.lineTo(at(0.9, 0.22));
+        } else {                                        // ↳: down, then right, with an arrow head
+            path.moveTo(at(0.2, 0.1));
+            path.lineTo(at(0.2, 0.7));
+            path.lineTo(at(0.88, 0.7));
+            path.moveTo(at(0.66, 0.48));
+            path.lineTo(at(0.88, 0.7));
+            path.lineTo(at(0.66, 0.92));
+        }
+        p.drawPath(path);
+    }
+    p.restore();
+}
+
+void setDropMark(QToolButton *b)
+{
+    b->setIcon(icon(QStringLiteral("chevd")));
+    b->setIconSize(QSize(14, 14));
+    b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    b->setLayoutDirection(Qt::RightToLeft);             // the chevron goes after the text
+}
+
+// ------------------------------------------------------------------ DragArea
+
+DragArea::DragArea(QWidget *target, QWidget *parent, int height)
+    : QWidget(parent)
+    , m_target(target)
+{
+    setFixedHeight(height);
+    setCursor(Qt::OpenHandCursor);
+}
+
+void DragArea::mousePressEvent(QMouseEvent *e)
+{
+    if (e->button() == Qt::LeftButton && m_target) {
+        m_down = true;
+        m_start = e->globalPos() - m_target->pos();
+        e->accept();
+    }
+}
+
+void DragArea::mouseMoveEvent(QMouseEvent *e)
+{
+    if (m_down && m_target) {
+        keepInside(m_target, e->globalPos() - m_start);
+        e->accept();
+        Q_EMIT dragging();
+    }
+}
+
+void DragArea::mouseReleaseEvent(QMouseEvent *)
+{
+    if (m_down) {
+        m_down = false;
+        Q_EMIT moved();
+    }
+}
+
+void DragArea::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(theme().dim);
+    const int w = 32;
+    p.drawRoundedRect(QRectF((width() - w) / 2.0, height() / 2.0 - 2, w, 4), 2, 2);
+}
+
+// ------------------------------------------------------------------ LongPress
+
+LongPress::LongPress(QAbstractButton *button, std::function<void()> handler, int ms, bool keepDown)
+    : QObject(button)
+    , m_button(button)
+    , m_handler(std::move(handler))
+    , m_keepDown(keepDown)
+    , m_ms(ms)
+{
+    m_timer.setSingleShot(true);
+    connect(&m_timer, &QTimer::timeout, this, [this] {
+        m_fired = true;
+        if (!m_keepDown && m_button) m_button->setDown(false);
+        if (m_handler) m_handler();
+    });
+    connect(button, &QAbstractButton::pressed, this, [this] {
+        m_fired = false;
+        m_timer.start(m_ms);
+    });
+    connect(button, &QAbstractButton::released, &m_timer, &QTimer::stop);
+}
+
+// ------------------------------------------------------------------ ThickSlider
+
+ThickSlider::ThickSlider(const QString &name_, int lo, int hi, int value, const QString &suffix, QWidget *parent,
+                         int width)
+    : QWidget(parent)
+    , name(name_)
+    , m_lo(lo)
+    , m_hi(hi)
+    , m_value(qBound(lo, value, hi))
+    , m_suffix(suffix)
+{
+    setMinimumSize(int(width * sizes().scale), qMax(24, int(34 * sizes().scale)));
+    setAttribute(Qt::WA_AcceptTouchEvents, true);
+    setFocusPolicy(Qt::NoFocus);
+}
+
+void ThickSlider::setValue(qreal v)
+{
+    const int iv = qBound(m_lo, qRound(v), m_hi);
+    if (iv != m_value) {
+        m_value = iv;
+        update();
+    }
+}
+
+void ThickSlider::setX(qreal x)
+{
+    m_busy = true;
+    const qreal t = qBound(0.0, x / qMax(1.0, qreal(width())), 1.0);
+    const int v = qRound(m_lo + t * (m_hi - m_lo));
+    if (v != m_value) {
+        m_value = v;
+        update();
+        Q_EMIT changed(v);
+    }
+}
+
+void ThickSlider::done()
+{
+    m_busy = false;
+    Q_EMIT released(m_value);
+}
+
+bool ThickSlider::event(QEvent *e)
+{
+    const QEvent::Type t = e->type();
+    if (t == QEvent::TouchBegin || t == QEvent::TouchUpdate || t == QEvent::TouchEnd) {
+        QTouchEvent *te = static_cast<QTouchEvent *>(e);
+        if (t == QEvent::TouchEnd) {
+            done();
+        } else if (!te->touchPoints().isEmpty()) {
+            setX(te->touchPoints().first().pos().x());
+        }
+        e->accept();
+        return true;
+    }
+    return QWidget::event(e);
+}
+
+void ThickSlider::mousePressEvent(QMouseEvent *e) { setX(e->pos().x()); }
+void ThickSlider::mouseMoveEvent(QMouseEvent *e) { setX(e->pos().x()); }
+void ThickSlider::mouseReleaseEvent(QMouseEvent *) { done(); }
+
+void ThickSlider::paintEvent(QPaintEvent *)
+{
+    const Theme &t = theme();
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    const QPainterPath shape = roundedPath(r, 7);
+    p.fillPath(shape, t.chip);
+    p.save();
+    p.setClipPath(shape);
+    const qreal span = qMax(1.0, qreal(m_hi - m_lo));
+    const qreal part = (m_value - m_lo) / span;
+    const qreal zero = m_lo < 0 ? -m_lo / span : 0.0;
+    const qreal a = qMin(zero, part), b = qMax(zero, part);
+    p.fillRect(QRectF(r.left() + a * r.width(), r.top(), (b - a) * r.width(), r.height()), t.hi);
+    p.restore();
+    Tm::setText(p);
+    p.setPen(t.text);
+    const QRectF box = r.adjusted(10, 0, -10, 0);
+    p.drawText(box, Qt::AlignVCenter | Qt::AlignLeft, name);
+    p.drawText(box, Qt::AlignVCenter | Qt::AlignRight, QString("%1%2").arg(m_value).arg(m_suffix));
+}
+
+// ------------------------------------------------------------------ DragScroll
+
+static const int SLOP = 9;
+
+DragScroll::DragScroll(QAbstractScrollArea *area)
+    : QObject(area)
+    , m_area(area)
+    , m_vp(area->viewport())
+{
+    m_vp->installEventFilter(this);
+}
+
+bool DragScroll::eventFilter(QObject *obj, QEvent *ev)
+{
+    if (m_replay || obj != m_vp) return false;
+    const QEvent::Type t = ev->type();
+    if (t == QEvent::TouchBegin) {
+        m_touching = true;
+    } else if (t == QEvent::TouchEnd || t == QEvent::TouchCancel) {
+        m_touching = false;
+    }
+    if (m_touching && !m_down) return false;       // fingers: QScroller scrolls those
+    if (t == QEvent::MouseButtonPress && static_cast<QMouseEvent *>(ev)->button() == Qt::LeftButton) {
+        m_down = true;
+        m_downPos = m_last = static_cast<QMouseEvent *>(ev)->pos();
+        m_moved = false;
+        return true;
+    }
+    if (t == QEvent::MouseMove && m_down) {
+        const QPoint pos = static_cast<QMouseEvent *>(ev)->pos();
+        if (!m_moved && (pos - m_downPos).manhattanLength() < SLOP) return true;
+        m_moved = true;
+        QScrollBar *bar = m_area->verticalScrollBar();
+        bar->setValue(bar->value() - (pos.y() - m_last.y()));
+        m_last = pos;
+        return true;
+    }
+    if (t == QEvent::MouseButtonRelease && m_down) {
+        m_down = false;
+        if (!m_moved) click(m_downPos);
+        return true;
+    }
+    if (t == QEvent::MouseButtonDblClick) return true;
+    return false;
+}
+
+void DragScroll::click(const QPoint &pos)
+{
+    m_replay = true;
+    QMouseEvent press(QEvent::MouseButtonPress, QPointF(pos), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(m_vp, &press);
+    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(pos), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(m_vp, &release);
+    m_replay = false;
+}
+
+// ------------------------------------------------------------------ ContentDrag
+
+ContentDrag::ContentDrag(QAbstractScrollArea *area)
+    : QObject(area)
+    , m_area(area)
+{
+    setObjectName("tmContentDrag");
+    watch(area->viewport());
+}
+
+void ContentDrag::watch(QObject *o)
+{
+    if (!o || !o->isWidgetType()) return;
+    if (qobject_cast<ThickSlider *>(o) || qobject_cast<QAbstractSlider *>(o) || qobject_cast<QLineEdit *>(o)
+        || qobject_cast<QComboBox *>(o) || qobject_cast<QAbstractScrollArea *>(o)) {
+        return;
+    }
+    o->installEventFilter(this);
+    for (QObject *c : o->children()) {
+        if (c->isWidgetType()) watch(c);
+    }
+}
+
+void ContentDrag::unwatch(QObject *o)
+{
+    if (!o || !o->isWidgetType()) return;
+    o->removeEventFilter(this);
+    for (QObject *c : o->children()) {
+        if (c->isWidgetType()) unwatch(c);
+    }
+}
+
+void ContentDrag::stop()
+{
+    m_stopped = true;
+    if (m_area) unwatch(m_area->viewport());
+    setParent(nullptr);
+    deleteLater();
+}
+
+bool ContentDrag::eventFilter(QObject *obj, QEvent *ev)
+{
+    const QEvent::Type t = ev->type();
+    if (m_stopped || !m_area) return false;
+    if (t == QEvent::ChildPolished) {           // panels that fill their rows again and again
+        watch(static_cast<QChildEvent *>(ev)->child());
+        return false;
+    }
+    if (t != QEvent::MouseButtonPress && t != QEvent::MouseMove && t != QEvent::MouseButtonRelease) return false;
+    QMouseEvent *me = static_cast<QMouseEvent *>(ev);
+    if (me->source() != Qt::MouseEventNotSynthesized) return false;     // fingers: QScroller scrolls those
+    const int y = me->globalPos().y();
+    if (t == QEvent::MouseButtonPress && me->button() == Qt::LeftButton) {
+        if (!m_down) {                          // an ignored press comes by again on the parent
+            m_down = true;
+            m_downY = m_last = y;
+            m_moved = false;
+        }
+        return false;
+    }
+    if (!m_down) return false;
+    if (t == QEvent::MouseMove) {
+        if (!(me->buttons() & Qt::LeftButton)) {
+            m_down = false;
+            return false;
+        }
+        if (!m_moved && qAbs(y - m_downY) < SLOP) return false;
+        if (!m_moved) {
+            m_moved = true;
+            m_last = m_downY;
+            if (QAbstractButton *b = qobject_cast<QAbstractButton *>(obj)) {
+                b->setDown(false);
+                for (QTimer *timer : b->findChildren<QTimer *>()) timer->stop();    // no long press from a scroll
+                for (LongPress *lp : b->findChildren<LongPress *>()) lp->timer()->stop();
+            }
+        }
+        QScrollBar *bar = m_area->verticalScrollBar();
+        bar->setValue(bar->value() - (y - m_last));
+        m_last = y;
+        return true;
+    }
+    m_down = false;
+    return m_moved;                             // a release after scrolling clicks nothing
+}
+
+void addDragScroll(QWidget *root)
+{
+    if (!root) return;
+    for (QAbstractScrollArea *area : root->findChildren<QAbstractScrollArea *>()) {
+        if (qobject_cast<QTextEdit *>(area) || qobject_cast<QPlainTextEdit *>(area) || area->property("tmDrag").toBool()) {
+            continue;
+        }
+        if (area->inherits("QGraphicsView") || area->inherits("KisAbstractCanvasWidget")) continue;
+        area->setProperty("tmDrag", true);
+        new ContentDrag(area);
+    }
+}
+
+void removeDragScroll(QWidget *root)
+{
+    if (!root) return;
+    for (QAbstractScrollArea *area : root->findChildren<QAbstractScrollArea *>()) {
+        if (!area->property("tmDrag").toBool()) continue;
+        for (ContentDrag *d : area->findChildren<ContentDrag *>(QString(), Qt::FindDirectChildrenOnly)) d->stop();
+        area->setProperty("tmDrag", false);
+    }
 }
 
 }

@@ -7,7 +7,7 @@ import time
 from krita import Krita
 from PyQt5.QtCore import Q_ARG, Q_RETURN_ARG, QEvent, QMetaObject, QObject, Qt
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QDockWidget, QToolBar, QWidget
+from PyQt5.QtWidgets import QApplication, QDockWidget, QScrollArea, QToolBar, QWidget
 
 RESULTS = []
 W, H = 800, 600
@@ -213,7 +213,22 @@ def __main__(args):
     check("Redo button (finger tap) brings it back", n4 == n2, "%d px (expected %d)" % (n4, n2))
 
     # ---------------------------------------------------------------- off with the exit button
-    bridge("touchTap", "tmExit", 10, 10)
+    before_exit = [b.objectName() for b in q.findChildren(QWidget) if b.metaObject().className() == "KoToolBoxButton"
+                   and b.isChecked()]
+    print("note tool before exit: %s" % before_exit, flush=True)
+    # the exit button lives in the Actions panel (top bar, first button), like in the Python plugin
+    bridge("touchTap", "tmActionsBtn", 10, 10)
+    wait(800)
+    exit_btn = next((w for w in host.findChildren(QWidget, "tmActExit") if w.isVisible()), None)
+    check("Actions panel shows the exit button", exit_btn is not None)
+    if exit_btn is not None:
+        area = exit_btn.parentWidget()
+        while area is not None and not isinstance(area, QScrollArea):
+            area = area.parentWidget()
+        if area is not None:
+            area.ensureWidgetVisible(exit_btn)
+            wait(300)
+    bridge("touchTap", "tmActExit", 10, 10)
     wait(1500)
     check("exit button (finger tap) turns Tablet Mode off", not act.isChecked())
     after = layout_snapshot(q)
@@ -228,7 +243,22 @@ def __main__(args):
     bridge("penStroke", cname, 0.30, 0.50, 0.70, 0.50, 0.6, 0, 0, 20)
     wait(500)
     n6, _ = painted(doc, layer)
-    check("pen still paints after leaving Tablet Mode", n6 > n5)
+    tb = [b.objectName() for b in q.findChildren(QWidget) if b.metaObject().className() == "KoToolBoxButton"
+          and b.isChecked()]
+    st = "tool %s, eraser %s, brush %s, size %.1f, opacity %.2f, layer %s, canvas visible %s" % (
+        k.action("KritaShape/KisToolBrush").isChecked(), k.action("erase_action").isChecked(),
+        view.currentBrushPreset().name() if view.currentBrushPreset() else None, view.brushSize(),
+        view.paintingOpacity(), doc.activeNode().name() if doc.activeNode() else None, canvas.isVisible())
+    cv = view.canvas()
+    st = "%s %s; zoom %.3f rot %.1f mirror %s canvas %dx%d" % (tb, st, cv.zoomLevel(), cv.rotation(), cv.mirror(),
+                                                         canvas.width(), canvas.height())
+    st += "; alphaLock %s locked %s visible %s layerOp %s blend %s fg %s" % (
+        layer.alphaLocked(), layer.locked(), layer.visible(), layer.opacity(), view.currentBlendingMode(),
+        view.foregroundColor().colorForCanvas(view.canvas()).name())
+    pop, modal, grab = QApplication.activePopupWidget(), QApplication.activeModalWidget(), QWidget.mouseGrabber()
+    st += "; popup %s modal %s grabber %s" % (pop and pop.metaObject().className(), modal and modal.metaObject().className(),
+                                             grab and grab.metaObject().className())
+    check("pen still paints after leaving Tablet Mode", n6 > n5, "%d -> %d px; %s" % (n5, n6, st))
 
     # ---------------------------------------------------------------- F9 off, then many on / off rounds
     act.setChecked(True)

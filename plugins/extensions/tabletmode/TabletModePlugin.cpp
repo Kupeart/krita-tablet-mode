@@ -24,7 +24,7 @@ TabletModePlugin::TabletModePlugin(QObject *parent, const QVariantList &)
     m_action = viewManager()->actionManager()->createAction("tablet_mode_toggle");
     m_action->setCheckable(true);
     m_action->setObjectName("tablet_mode_toggle");
-    m_action->setProperty("menulocation", "settings");
+    m_action->setProperty("menulocation", QStringLiteral("settings"));
 #ifdef TM_TEST_BRIDGE
     Tm::TestBridge::ensure();
 #endif

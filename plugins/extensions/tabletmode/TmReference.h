@@ -1,0 +1,117 @@
+/*
+ *  SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#ifndef TM_REFERENCE_H
+#define TM_REFERENCE_H
+
+#include <QPixmap>
+#include <QPointF>
+#include <QWidget>
+
+#include "TmTheme.h"
+
+/// PureRef-like reference window (port of reference.py): any number of images, drag to move, pinch / wheel to
+/// scale, a transform box (corners scale, knob turns, button flips), mirror, eyedropper, collapsible,
+/// resizable from the corner.
+namespace Tm {
+
+class Controller;
+class ReferenceWindow;
+
+struct RefItem {
+    QString path;
+    QPixmap pm;
+    qreal x = 0, y = 0, s = 1;
+    bool m = false;
+    qreal r = 0;
+};
+
+class RefBoard : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit RefBoard(ReferenceWindow *panel);
+    /// s < 0 / hasPos false = choose them
+    bool add(const QString &path, bool hasPos = false, qreal x = 0, qreal y = 0, qreal s = -1, bool m = false,
+             qreal r = 0);
+    void save();
+    void load();
+    void pick(const QPointF &pos);
+    void scaleAt(const QPointF &center, qreal factor, int item);
+
+    QList<RefItem> items;
+    QPointF off;
+    qreal zoom = 1.0;
+    int sel = -1;
+    bool picking = false;
+
+protected:
+    void paintEvent(QPaintEvent *e) override;
+    void mousePressEvent(QMouseEvent *e) override;
+    void mouseMoveEvent(QMouseEvent *e) override;
+    void mouseReleaseEvent(QMouseEvent *e) override;
+    void wheelEvent(QWheelEvent *e) override;
+    bool event(QEvent *e) override;
+
+private:
+    QPointF toBoard(const QPointF &p) const;
+    QPointF local(const RefItem &it, const QPointF &b) const;
+    int at(const QPointF &pos) const;
+    QList<QPair<QString, QPointF>> handles(const RefItem &it, qreal *rad) const;
+    QString handleAt(const RefItem &it, const QPointF &pos) const;
+
+    ReferenceWindow *m_panel;
+    bool m_down = false;
+    QPointF m_press;
+    QString m_drag;
+    qreal m_dragDist = 1, m_dragS = 1;
+    bool m_pinchOn = false;
+    qreal m_pinchDist = 0;
+    int m_pinchItem = -1;
+};
+
+class RefCorner : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit RefCorner(ReferenceWindow *target);
+protected:
+    void mousePressEvent(QMouseEvent *e) override;
+    void mouseMoveEvent(QMouseEvent *e) override;
+    void mouseReleaseEvent(QMouseEvent *e) override;
+    void paintEvent(QPaintEvent *e) override;
+private:
+    ReferenceWindow *m_t;
+    bool m_down = false;
+    QPoint m_p;
+    QSize m_s;
+};
+
+class ReferenceWindow : public Panel
+{
+    Q_OBJECT
+public:
+    ReferenceWindow(Controller *c, QWidget *parent = nullptr);
+    void addImages();
+    void mirrorSelected();
+    void mirror();
+    void stopPick();
+    void remove();
+    void resetView();
+    void togglePick();
+    void toggleCollapse();
+
+    Controller *c;
+    DragArea *grip;
+    IconButton *pickBtn, *collapseBtn;
+    RefBoard *board;
+    RefCorner *corner = nullptr;
+    int fullH = 320;
+
+protected:
+    void resizeEvent(QResizeEvent *e) override;
+};
+
+}
+
+#endif

@@ -116,6 +116,11 @@ QIcon icon(const QString &key)
     return ic;
 }
 
+QPixmap iconFilePixmap(const QString &file, int size)
+{
+    return svgPixmap(file, size);
+}
+
 void clearIcons()
 {
     cache().clear();
