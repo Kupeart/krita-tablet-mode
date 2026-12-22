@@ -14,6 +14,8 @@
 
 #include "TmTheme.h"
 
+#include <QTouchEvent>
+
 /// PureRef-like reference window (port of reference.py): any number of images, drag to move, pinch / wheel to
 /// scale, a transform box (corners scale, knob turns, button flips), mirror, eyedropper, collapsible,
 /// resizable from the corner.
@@ -55,6 +57,9 @@ public:
     QList<RefItem> items;
     QPointF off;
     qreal zoom = 1.0;
+    qreal rot = 0.0;              ///< the view is turned like the canvas (degrees)
+    QPointF fromBoard(const QPointF &b) const;
+    QPointF toBoard(const QPointF &p) const;
     int sel = -1;
     bool picking = false;
 
@@ -67,7 +72,11 @@ protected:
     bool event(QEvent *e) override;
 
 private:
-    QPointF toBoard(const QPointF &p) const;
+    // the pen (and a desktop mouse) works the pictures; fingers only move, zoom and turn the view
+    void penDown(const QPointF &pos);
+    void penMove(const QPointF &pos);
+    void penUp();
+    void fingers(QTouchEvent *ev);
     QPointF local(const RefItem &it, const QPointF &b) const;
     int at(const QPointF &pos) const;
     QList<QPair<QString, QPointF>> handles(const RefItem &it, qreal *rad) const;
@@ -78,9 +87,12 @@ private:
     QPointF m_press;
     QString m_drag;
     qreal m_dragDist = 1, m_dragS = 1;
+    bool m_penDown = false;
+    bool m_finger = false;          // one finger is moving the view
+    QPointF m_fingerAt;
     bool m_pinchOn = false;
-    qreal m_pinchDist = 0;
-    int m_pinchItem = -1;
+    QPointF m_pinchMid;
+    qreal m_pinchDist = 0, m_pinchAngle = 0;
 };
 
 class RefCorner : public QWidget

@@ -19,6 +19,7 @@
 #include <QMainWindow>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QTabletEvent>
 #include <QTouchEvent>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -92,6 +93,7 @@ bool RefBoard::addData(QByteArray bytes, const QString &src, const QString &url,
     if (!prepare(bytes, img)) return false;
     const QPixmap pm = QPixmap::fromImage(img);
     if (s < 0) s = qMin(1.0, 0.9 * qMin(qreal(width()) / pm.width(), qreal(height()) / pm.height()) / zoom);
+    if (!hasPos) r = -rot;          // upright on the screen however the view is turned
     if (!hasPos) {
         const int n = items.size();
         const QPointF cc = toBoard(QPointF(width() / 2.0, height() / 2.0));
@@ -119,7 +121,8 @@ void RefBoard::arrange(int from)
 {
     const int n = items.size() - from;
     if (n <= 0) return;
-    QRectF vr(toBoard(QPointF(0, 0)), toBoard(QPointF(width(), height())));
+    // the grid is laid on the screen (the view may be turned), each picture upright
+    QRectF vr(0, 0, width(), height());
     if (vr.width() < 10 || vr.height() < 10) vr = QRectF(0, 0, 340, 250);
     const int cols = qBound(1, int(std::lround(std::sqrt(n * vr.width() / vr.height()))), n);
     const int rows = (n + cols - 1) / cols;
@@ -127,10 +130,11 @@ void RefBoard::arrange(int from)
     for (int k = 0; k < n; ++k) {
         RefItem &it = items[from + k];
         const int col = k % cols, row = k / cols;
-        it.s = qMax(0.02, qMin(cw * 0.92 / it.pm.width(), ch * 0.92 / it.pm.height()));
-        it.x = vr.left() + cw * (col + 0.5);
-        it.y = vr.top() + ch * (row + 0.5);
-        it.r = 0;
+        it.s = qMax(0.02, qMin(cw * 0.92 / it.pm.width(), ch * 0.92 / it.pm.height()) / zoom);
+        const QPointF b = toBoard(QPointF(vr.left() + cw * (col + 0.5), vr.top() + ch * (row + 0.5)));
+        it.x = b.x();
+        it.y = b.y();
+        it.r = -rot;
     }
     sel = -1;
     update();
@@ -153,7 +157,12 @@ void RefBoard::save()
 // ---- geometry
 QPointF RefBoard::toBoard(const QPointF &p) const
 {
-    return (p - off) / zoom;
+    return QTransform().rotate(-rot).map(p - off) / zoom;
+}
+
+QPointF RefBoard::fromBoard(const QPointF &b) const
+{
+    return off + QTransform().rotate(rot).map(b * zoom);
 }
 
 QPointF RefBoard::local(const RefItem &it, const QPointF &b) const
@@ -210,6 +219,7 @@ void RefBoard::paintEvent(QPaintEvent *)
         return;
     }
     p.translate(off);
+    p.rotate(rot);
     p.scale(zoom, zoom);
     for (int i = 0; i < items.size(); ++i) {
         const RefItem &it = items[i];
@@ -273,7 +283,25 @@ void RefBoard::pick(const QPointF &pos)
 
 void RefBoard::mousePressEvent(QMouseEvent *e)
 {
-    const QPointF pos(e->pos());
+    // a desktop mouse works like the pen; Android's copies of fingers and pens are taken from their own events
+    if (e->source() != Qt::MouseEventNotSynthesized || m_penDown || penRecent()) return;
+    if (e->button() == Qt::LeftButton) penDown(e->pos());
+}
+
+void RefBoard::mouseMoveEvent(QMouseEvent *e)
+{
+    if (e->source() != Qt::MouseEventNotSynthesized || m_penDown) return;
+    penMove(e->pos());
+}
+
+void RefBoard::mouseReleaseEvent(QMouseEvent *e)
+{
+    if (e->source() != Qt::MouseEventNotSynthesized || m_penDown) return;
+    penUp();
+}
+
+void RefBoard::penDown(const QPointF &pos)
+{
     if (picking) {
         pick(pos);
         return;
@@ -307,15 +335,14 @@ void RefBoard::mousePressEvent(QMouseEvent *e)
     update();
 }
 
-void RefBoard::mouseMoveEvent(QMouseEvent *e)
+void RefBoard::penMove(const QPointF &pos)
 {
-    const QPointF pos(e->pos());
     if (picking) {
         pick(pos);
         return;
     }
     if (!m_down) return;
-    const QPointF d = pos - m_press;
+    const QPointF before = m_press;
     m_press = pos;
     if (!m_drag.isEmpty() && sel >= 0 && sel < items.size()) {
         RefItem &it = items[sel];
@@ -330,16 +357,18 @@ void RefBoard::mouseMoveEvent(QMouseEvent *e)
         return;
     }
     if (sel >= 0 && sel < items.size()) {
-        items[sel].x += d.x() / zoom;
-        items[sel].y += d.y() / zoom;
+        const QPointF d = toBoard(pos) - toBoard(before);
+        items[sel].x += d.x();
+        items[sel].y += d.y();
     } else {
-        off += d;
+        off += pos - before;         // the pen on an empty spot moves the view too
     }
     update();
 }
 
-void RefBoard::mouseReleaseEvent(QMouseEvent *)
+void RefBoard::penUp()
 {
+    if (!m_down) return;
     m_down = false;
     m_drag.clear();
     save();
@@ -350,48 +379,106 @@ void RefBoard::scaleAt(const QPointF &center, qreal factor, int item)
     if (item >= 0 && item < items.size()) {
         items[item].s = qBound(0.02, items[item].s * factor, 8.0);
     } else {
-        const qreal z = qBound(0.1, zoom * factor, 8.0);
-        factor = z / zoom;
-        off = center - (center - off) * factor;
-        zoom = z;
+        const QPointF b = toBoard(center);
+        zoom = qBound(0.1, zoom * factor, 8.0);
+        off = center - QTransform().rotate(rot).map(b * zoom);
     }
     update();
 }
 
 void RefBoard::wheelEvent(QWheelEvent *e)
 {
+    // the wheel zooms the view; Ctrl + wheel resizes the picture under the pointer
     const QPointF pos = e->position();
-    scaleAt(pos, std::pow(1.0015, e->angleDelta().y()), at(pos));
+    const bool item = e->modifiers() & Qt::ControlModifier;
+    scaleAt(pos, std::pow(1.0015, e->angleDelta().y()), item ? at(pos) : -1);
     save();
+}
+
+void RefBoard::fingers(QTouchEvent *ev)
+{
+    // Fingers only navigate (user 12-22): one moves the view, two zoom and turn it like the canvas.
+    const QEvent::Type t = ev->type();
+    const auto pts = ev->touchPoints();
+    if (picking && t == QEvent::TouchBegin && pts.size() == 1) {
+        pick(pts.first().pos());
+        return;
+    }
+    if (t == QEvent::TouchEnd || t == QEvent::TouchCancel) {
+        if (m_pinchOn && qAbs(std::remainder(rot, 90.0)) < 4.0) {     // close to straight: straight
+            const QPointF c(width() / 2.0, height() / 2.0);
+            const QPointF b = toBoard(c);
+            rot = std::round(rot / 90.0) * 90.0;
+            off = c - QTransform().rotate(rot).map(b * zoom);
+            update();
+        }
+        m_pinchOn = false;
+        m_finger = false;
+        return;
+    }
+    if (pts.size() >= 2) {
+        m_finger = false;
+        const QPointF a = pts[0].pos(), b = pts[1].pos();
+        const QPointF mid = (a + b) / 2;
+        const qreal dist = std::hypot(a.x() - b.x(), a.y() - b.y());
+        const qreal angle = std::atan2(b.y() - a.y(), b.x() - a.x()) * 180.0 / M_PI;
+        if (!m_pinchOn) {
+            m_pinchOn = true;
+        } else if (m_pinchDist > 0) {
+            const QPointF anchor = toBoard(m_pinchMid);       // the board point under the fingers stays under them
+            zoom = qBound(0.1, zoom * dist / m_pinchDist, 8.0);
+            qreal turn = angle - m_pinchAngle;
+            if (turn > 180) turn -= 360;
+            if (turn < -180) turn += 360;
+            rot = std::fmod(rot + turn, 360.0);
+            off = mid - QTransform().rotate(rot).map(anchor * zoom);
+            update();
+        }
+        m_pinchMid = mid;
+        m_pinchDist = dist;
+        m_pinchAngle = angle;
+        return;
+    }
+    if (pts.size() == 1 && !m_pinchOn) {
+        const QPointF p = pts.first().pos();
+        if (m_finger) {
+            off += p - m_fingerAt;
+            update();
+        }
+        m_finger = true;
+        m_fingerAt = p;
+    }
 }
 
 bool RefBoard::event(QEvent *ev)
 {
     const QEvent::Type t = ev->type();
-    if (t == QEvent::TouchBegin || t == QEvent::TouchUpdate || t == QEvent::TouchEnd) {
-        const auto pts = static_cast<QTouchEvent *>(ev)->touchPoints();
-        if (pts.size() == 2) {
-            m_down = false;
-            const QPointF a = pts[0].pos(), b = pts[1].pos();
-            const qreal dist = std::hypot(a.x() - b.x(), a.y() - b.y());
-            const QPointF mid = (a + b) / 2;
-            if (!m_pinchOn) {
-                m_pinchOn = true;
-                m_pinchDist = dist;
-                m_pinchItem = at(mid);
-            } else if (m_pinchDist > 0) {
-                scaleAt(mid, dist / m_pinchDist, m_pinchItem);
-                m_pinchDist = dist;
+    if (t == QEvent::TabletPress || t == QEvent::TabletMove || t == QEvent::TabletRelease) {
+        QTabletEvent *te = static_cast<QTabletEvent *>(ev);
+        if (t == QEvent::TabletPress) {
+            m_penDown = true;
+            penDown(te->posF());
+        } else if (t == QEvent::TabletMove) {
+            if (!m_penDown) {
+                ev->ignore();
+                return false;
             }
-            ev->accept();
-            return true;
+            penMove(te->posF());
+        } else if (m_penDown) {
+            m_penDown = false;
+            penUp();
         }
-        if (t == QEvent::TouchEnd && m_pinchOn) {
-            m_pinchOn = false;
-            save();
-        }
+        ev->accept();
+        return true;
     }
-    return QWidget::event(ev);        // one finger / pen arrive as mouse events
+    if (t == QEvent::TouchBegin || t == QEvent::TouchUpdate || t == QEvent::TouchEnd || t == QEvent::TouchCancel) {
+        if (!(m_penDown || (t == QEvent::TouchBegin && penRecent()))) {   // not a pen's touch copy
+            fingers(static_cast<QTouchEvent *>(ev));
+        }
+        ev->accept();
+        return true;
+    }
+    return QWidget::event(ev);
 }
 
 // ====================================================================== corner
@@ -507,7 +594,7 @@ void ReferenceWindow::storeInImage()
         if (im->annotation(ANNOTATION)) im->removeAnnotation(ANNOTATION);
         return;
     }
-    const QJsonObject head{{"v", 1}, {"zoom", board->zoom}, {"ox", board->off.x()}, {"oy", board->off.y()},
+    const QJsonObject head{{"v", 1}, {"zoom", board->zoom}, {"rot", board->rot}, {"ox", board->off.x()}, {"oy", board->off.y()},
                            {"items", QJsonDocument::fromJson(json.toUtf8()).array()}};
     QByteArray blob;
     QDataStream ds(&blob, QIODevice::WriteOnly);
@@ -529,6 +616,7 @@ void ReferenceWindow::syncImage()
     board->sel = -1;
     board->off = QPointF(0, 0);
     board->zoom = 1.0;
+    board->rot = 0.0;
     KisAnnotationSP a = cur ? cur->annotation(ANNOTATION) : KisAnnotationSP();
     if (a) {
         QByteArray blob = a->annotation();
@@ -541,6 +629,7 @@ void ReferenceWindow::syncImage()
             const QJsonObject head = QJsonDocument::fromJson(json).object();
             const QJsonArray its = head.value("items").toArray();
             board->zoom = head.value("zoom").toDouble(1.0);
+            board->rot = head.value("rot").toDouble(0.0);
             board->off = QPointF(head.value("ox").toDouble(), head.value("oy").toDouble());
             for (quint32 i = 0; i < n && ds.status() == QDataStream::Ok; ++i) {
                 QByteArray data;
@@ -601,12 +690,13 @@ QString ReferenceWindow::state() const
 {
     QJsonArray a;
     for (const RefItem &it : board->items) {
-        const QPointF tl = board->off + QPointF(it.x - it.pm.width() * it.s / 2, it.y - it.pm.height() * it.s / 2) * board->zoom;
+        const QPointF tl = board->fromBoard(QPointF(it.x - it.pm.width() * it.s / 2, it.y - it.pm.height() * it.s / 2));
         a.append(QJsonObject{{"x", tl.x()}, {"y", tl.y()}, {"w", it.pm.width() * it.s * board->zoom},
                              {"h", it.pm.height() * it.s * board->zoom}, {"src", it.src}, {"pw", it.pm.width()},
                              {"ph", it.pm.height()}});
     }
     return QString::fromUtf8(QJsonDocument(QJsonObject{{"items", a}, {"bw", board->width()}, {"bh", board->height()},
+                                                       {"rot", board->rot}, {"zoom", board->zoom},
                                                        {"stored", m_img.isValid() && KisImageSP(m_img)->annotation(ANNOTATION)}})
                                  .toJson(QJsonDocument::Compact));
 }
@@ -711,6 +801,7 @@ void ReferenceWindow::resetView()
 {
     board->off = QPointF(0, 0);
     board->zoom = 1.0;
+    board->rot = 0.0;
     board->update();
 }
 

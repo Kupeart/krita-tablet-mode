@@ -232,6 +232,39 @@ def __main__(args):
             menu.close()
             wait(300)
 
+        # fingers only move / zoom / turn the view; the pen works the pictures (user 12-22)
+        st0 = state()
+        a0, b0 = st0["items"][0], st0["items"][1]
+        cx, cy = int(a0["x"] + a0["w"] / 2), int(a0["y"] + a0["h"] / 2)
+        bridge("touchDrag", "tmRefBoard", cx, cy, cx + 60, cy + 30, 12)
+        wait(300)
+        st1 = state()
+        a1, b1 = st1["items"][0], st1["items"][1]
+        check("a finger on a picture moves the whole view, not the picture",
+              abs((a1["x"] - a0["x"]) - 60) < 3 and abs((b1["x"] - b0["x"]) - 60) < 3 and abs(a1["w"] - a0["w"]) < 1,
+              str((a0, a1, b0, b1)))
+        bw, bh = st1["bw"], st1["bh"]
+        bridge("touchTwist", "tmRefBoard", bw // 2, bh // 2, 80, 40.0, 1.5, 16)
+        wait(300)
+        st2 = state()
+        check("two fingers turn and zoom the view", abs(st2["rot"] - 40) < 3 and abs(st2["zoom"] / st1["zoom"] - 1.5) < 0.1,
+              str((st2["rot"], st2["zoom"])))
+        check("... the pictures keep their own size and turn", all(
+            abs(st2["items"][i]["pw"] - st1["items"][i]["pw"]) == 0 for i in range(3)))
+        bridge("touchTwist", "tmRefBoard", bw // 2, bh // 2, 80, -39.0, 1.0 / 1.5, 16)
+        wait(300)
+        st3 = state()
+        check("turned back near straight, the view snaps straight", st3["rot"] == 0, str(st3["rot"]))
+        p0 = st3["items"]
+        tgt = p0[-1]
+        fx, fy = (tgt["x"] + tgt["w"] / 2) / bw, (tgt["y"] + tgt["h"] / 2) / bh
+        bridge("penStroke", "tmRefBoard", fx, fy, fx + 40.0 / bw, fy, 0.6, 0, 0, 10)
+        wait(400)
+        p1 = state()["items"]
+        moved = [i for i in range(3) if abs(p1[i]["x"] - p0[i]["x"]) > 20]
+        check("the pen moves the picture it touches, only that one", len(moved) == 1, str((p0, p1)))
+        its = p1
+
         # saved into the .kra and back
         path = "/tmp/tm-refs.kra"
         if os.path.exists(path):

@@ -3,6 +3,9 @@
  */
 #include "TmTestBridge.h"
 
+#include <QtMath>
+#include <cmath>
+
 #include <QApplication>
 #include <QTabletEvent>
 #include <QTest>
@@ -64,6 +67,30 @@ bool TestBridge::touchDrag(const QString &widget, int x0, int y0, int x1, int y1
         pump(16);
     }
     QTest::touchEvent(win, m_touch).release(0, at(x1, y1), win);
+    pump(30);
+    return true;
+}
+
+bool TestBridge::touchTwist(const QString &widget, int cx, int cy, int r, double degrees, double scale, int steps)
+{
+    QWidget *w = find(widget);
+    if (!w || !w->window()->windowHandle()) return false;
+    if (!m_touch) m_touch = QTest::createTouchDevice(QTouchDevice::TouchScreen);
+    QWindow *win = w->window()->windowHandle();
+    auto pt = [&](int finger, double t) {
+        const double a = qDegreesToRadians(degrees * t) + (finger ? M_PI : 0.0);
+        const double rr = r * (1.0 + (scale - 1.0) * t);
+        return w->mapTo(w->window(), QPoint(int(cx + rr * std::cos(a)), int(cy + rr * std::sin(a))));
+    };
+    QTest::touchEvent(win, m_touch).press(0, pt(0, 0), win).press(1, pt(1, 0), win);
+    pump(30);
+    steps = qMax(1, steps);
+    for (int i = 1; i <= steps; ++i) {
+        const double t = double(i) / steps;
+        QTest::touchEvent(win, m_touch).move(0, pt(0, t), win).move(1, pt(1, t), win);
+        pump(16);
+    }
+    QTest::touchEvent(win, m_touch).release(0, pt(0, 1), win).release(1, pt(1, 1), win);
     pump(30);
     return true;
 }

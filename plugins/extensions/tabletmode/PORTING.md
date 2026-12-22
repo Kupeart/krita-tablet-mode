@@ -100,3 +100,6 @@ Agreed 2026-12-16 for the tablet app only (the Python plugin has no browser). Ch
   pen drags never lifted a layer).
 - Warp, "draw your own points": Krita core fix in libs/image/kis_warptransform_worker.cc: with no points the
   worker returned an empty layer, so everything vanished until the first point was placed.
+- Reference window (12-22 evening): fingers only navigate (one = move, two = zoom + turn the view like the
+  canvas, snapping straight within 4°); the pen (or a desktop mouse) moves, scales and turns the pictures.
+  The view's turn is kept with the board ("rot"). From web: Google sign-in windows open over the page.

@@ -27,6 +27,8 @@ public:
 public Q_SLOTS:
     bool touchDrag(const QString &widget, int x0, int y0, int x1, int y1, int steps);
     bool touchTap(const QString &widget, int x, int y);
+    /// two fingers around (cx, cy), radius r: turned by `degrees` and spread by `scale`
+    Q_INVOKABLE bool touchTwist(const QString &widget, int cx, int cy, int r, double degrees, double scale, int steps);
     bool mouseDrag(const QString &widget, int x0, int y0, int x1, int y1, int steps);
     bool mouseClick(const QString &widget, int x, int y);
     /// a pen line across a widget (e.g. the canvas class "KisOpenGLCanvas2"), from (fx0, fy0) to (fx1, fy1)
