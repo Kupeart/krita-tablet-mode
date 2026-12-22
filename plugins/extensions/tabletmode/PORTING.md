@@ -67,3 +67,25 @@ Android notes (checked in the emulator):
   with `drawMark`, or characters Roboto has (› • ×). Keep new UI text inside Roboto's range.
 - New images built with direct `addNode` / `removeNode` need `initialRefreshGraph()`, or the canvas shows only
   the painted areas.
+
+## App-only feature: references from the web (2026-12-22)
+
+Agreed 2026-12-16 for the tablet app only (the Python plugin has no browser). Changes against reference.py:
+
+- **Kept inside the picture.** The board is no longer the global `ref_items` setting (file paths): each picture
+  has its own board, stored in the .kra as the image annotation `tabletmode-references` (Krita already saves
+  custom annotations with their data, `annotations/<type>` in the .kra; stock Krita keeps them untouched).
+  Blob = QDataStream: magic "TMRF", version 1, JSON (view + items x/y/s/m/r/src/url), then each picture's bytes
+  (PNG / JPEG, at most 2048 px; files that already are one are kept as they are). Adding / removing / moving
+  pictures marks the picture as changed; only panning or zooming the board does not.
+- **+ is a menu:** From device… (KoFileDialog, several files at once → laid out in a grid), From web… (Android;
+  greyed "no internet" when offline, shows how many are waiting in the basket), and for a picture collected
+  from the web: Open the source page / Copy the source link.
+- **From web** = `org.krita.android.WebRefActivity` (packaging/android/apk/src/…): a WebView with Krita's colours,
+  saved site shortcuts (Pinterest, ArtStation, "+ Save this site", hold to remove), address / image search bar,
+  Open in browser (Google sign-in is not allowed in WebViews), a + button on every picture (Collected ✓, tap
+  again removes), large versions fetched (Pinterest originals/736x, ArtStation 4k/large, Wikimedia full size),
+  a basket that is kept when the window is closed, and Apply. Hand-over: `<files>/webrefs/applied.json`, read
+  every 2 s and when Krita comes back to the front (TmWebRefs.cpp, JNI). Pictures shared to Krita from other
+  apps go there too. Desktop: no browser; `TM_WEBREFS_DIR` points the hand-over folder somewhere for the tests.
+- Not done (agreed): duplicate detection.

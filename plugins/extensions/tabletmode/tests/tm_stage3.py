@@ -162,6 +162,111 @@ def __main__(args):
         check("reference button closes it", shown(host, "tmReference") is None)
     section("reference", reference)
 
+    # ---------------------------------------------------------------- references: kept in the picture, web basket
+    def webrefs():
+        import json
+        from PyQt5.QtCore import QMetaObject, Q_RETURN_ARG
+        from PyQt5.QtGui import QColor, QImage
+        from PyQt5.QtWidgets import QMenu
+        ref = host.findChild(QWidget, "tmReference")
+        check("reference window exists", ref is not None)
+        if ref is None:
+            return
+
+        def state():
+            return json.loads(QMetaObject.invokeMethod(ref, "state", Qt.DirectConnection, Q_RETURN_ARG(str)))
+
+        d = "/tmp/tm-webrefs"
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d + "/basket")
+        os.environ["TM_WEBREFS_DIR"] = d
+        k.writeSetting("tablet_mode", "one_picture", "false")    # keep the main test picture open meanwhile
+        doc2 = k.createDocument(600, 400, "refs2", "RGBA", "U8", "", 120.0)
+        v2 = win.addView(doc2)
+        wait(1500)
+        check("a fresh picture has an empty reference board", state()["items"] == [], state())
+        entries = []
+        for i, (w, h, col) in enumerate(((400, 300, "red"), (3000, 1500, "green"), (300, 500, "blue"))):
+            img = QImage(w, h, QImage.Format_RGB32)
+            img.fill(QColor(col))
+            f = "%s/basket/ref-%d" % (d, i)
+            img.save(f, "PNG")
+            entries.append({"file": f, "url": "https://img.example/%d.png" % i, "image": "https://img.example/%d.png" % i,
+                            "page": "https://site.example/pin/%d" % i, "title": "t"})
+        with open(d + "/applied.json", "w") as fh:
+            json.dump(entries, fh)
+        wait(2600)                      # the window looks for applied pictures every 2 s
+        st = state()
+        its = st["items"]
+        check("pictures applied in the browser come into the reference window", len(its) == 3, len(its))
+        check("the reference window opens for them", ref.isVisible())
+        check("the hand-over file and the downloaded files are cleaned up",
+              not os.path.exists(d + "/applied.json") and os.listdir(d + "/basket") == [], os.listdir(d + "/basket"))
+        check("a big picture is kept at most 2048 px", any(it["pw"] == 2048 and it["ph"] == 1024 for it in its), its)
+        check("each picture keeps its source page", sorted(it["src"] for it in its) ==
+              ["https://site.example/pin/%d" % i for i in range(3)], [it["src"] for it in its])
+
+        def overlap(a, b):
+            return a["x"] < b["x"] + b["w"] - 1 and b["x"] < a["x"] + a["w"] - 1 and \
+                   a["y"] < b["y"] + b["h"] - 1 and b["y"] < a["y"] + a["h"] - 1
+        check("applied pictures are laid out in a grid (no overlaps)",
+              not any(overlap(its[i], its[j]) for i in range(3) for j in range(i + 1, 3)), its)
+        check("... inside the visible board", all(it["x"] >= -1 and it["y"] >= -1 and it["x"] + it["w"] <= st["bw"] + 1
+                                                  and it["y"] + it["h"] <= st["bh"] + 1 for it in its), st)
+        check("the board is stored inside the picture", st["stored"] is True)
+        check("adding references marks the picture as changed", doc2.modified())
+
+        # the + menu: from device; the source of the selected picture
+        first = its[0]
+        bridge("mouseClick", "tmRefBoard", int(first["x"] + first["w"] / 2), int(first["y"] + first["h"] / 2))
+        wait(300)
+        tap("tmRefAdd")
+        wait(600)
+        menu = QApplication.activePopupWidget()
+        texts = [a.text() for a in menu.actions()] if isinstance(menu, QMenu) else []
+        check("+ opens a menu with From device", any(t.startswith("From device") for t in texts), texts)
+        check("... and the source page of the selected web picture", "Open the source page" in texts, texts)
+        check("... no From web on the desktop (it needs the tablet's browser)",
+              not any(t.startswith("From web") for t in texts), texts)
+        if isinstance(menu, QMenu):
+            menu.close()
+            wait(300)
+
+        # saved into the .kra and back
+        path = "/tmp/tm-refs.kra"
+        if os.path.exists(path):
+            os.remove(path)
+        doc2.setBatchmode(True)
+        ok = doc2.saveAs(path)
+        wait(1500)
+        doc2.close()
+        wait(1500)
+        check("the main picture shows its own (empty) board again", state()["items"] == [], state())
+        doc3 = k.openDocument(path)
+        check("the saved picture opens again", ok and doc3 is not None)
+        if doc3 is not None:
+            win.addView(doc3)
+            wait(2000)
+            its3 = state()["items"]
+            check("its references come back from the .kra", len(its3) == 3, len(its3))
+            check("... with their places and source pages",
+                  sorted((round(a["x"]), round(a["y"]), a["src"]) for a in its3) ==
+                  sorted((round(a["x"]), round(a["y"]), a["src"]) for a in its), str((its, its3)))
+            doc3.close()
+            wait(1500)
+        os.environ.pop("TM_WEBREFS_DIR", None)
+        ad = k.activeDocument()
+        print("note  after closing the test pictures: active document %s, views %d" %
+              (ad.name() if ad else None, len(win.views())))
+        k.writeSetting("tablet_mode", "one_picture", "true")
+        view.setVisible()                   # back to the main test picture for the next sections
+        k.setActiveDocument(doc)
+        wait(1000)
+        if ref.isVisible():
+            tap("tmRefBtn")
+            wait(500)
+    section("web references", webrefs)
+
     # ---------------------------------------------------------------- tool column
     def tools():
         was = shown(host, "tmTools") is not None

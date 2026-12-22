@@ -38,6 +38,7 @@ set(kritatabletmode_SOURCES
     TmGallery.cpp
     TmSettingsPanel.cpp
     TmDialogs.cpp
+    TmWebRefs.cpp
     )
 
 # The test bridge (simulated finger / pen input for the automatic tests) is left out of Android builds.
@@ -55,6 +56,9 @@ if (NOT ANDROID)
     target_link_libraries(kritatabletmode Qt${QT_MAJOR_VERSION}::Test)
     target_compile_definitions(kritatabletmode PRIVATE TM_TEST_BRIDGE)
     target_include_directories(kritatabletmode PRIVATE ${Qt${QT_MAJOR_VERSION}Gui_PRIVATE_INCLUDE_DIRS})
+endif()
+if (ANDROID)
+    target_link_libraries(kritatabletmode Qt${QT_MAJOR_VERSION}::AndroidExtras)
 endif()
 install(TARGETS kritatabletmode DESTINATION ${KRITA_PLUGIN_INSTALL_DIR})
 

@@ -139,6 +139,31 @@
 
         <activity android:name="org.qtproject.qt5.android.bindings.QtActivity" />
 
+        <!-- Tablet Mode: "From web" references (a browser to collect pictures); pictures and links shared
+             from other apps land here too -->
+        <activity android:name="org.krita.android.WebRefActivity"
+                  android:label="Krita references"
+                  android:theme="@android:style/Theme.Material.NoActionBar"
+                  android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode"
+                  android:windowSoftInputMode="adjustResize"
+                  android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <service android:name=".android.DocumentSaverService"
             android:foregroundServiceType="shortService"
             android:exported="false">

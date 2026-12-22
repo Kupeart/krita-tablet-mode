@@ -3,8 +3,16 @@
  */
 #include "TmReference.h"
 
-#include <QFileDialog>
+#include <QApplication>
+#include <QBuffer>
+#include <QClipboard>
+#include <QDataStream>
+#include <QDir>
+#include <QFile>
 #include <QHBoxLayout>
+#include <QImageReader>
+#include <QMenu>
+#include <QTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -17,10 +25,15 @@
 
 #include <cmath>
 
+#include <KoFileDialog.h>
+#include <kis_annotation.h>
+#include <kis_image.h>
+
 #include "TmController.h"
 #include "TmIcons.h"
 #include "TmKapi.h"
 #include "TmSettings.h"
+#include "TmWebRefs.h"
 
 namespace Tm {
 
@@ -33,12 +46,52 @@ RefBoard::RefBoard(ReferenceWindow *panel)
 }
 
 // ---- data
-bool RefBoard::add(const QString &path, bool hasPos, qreal x, qreal y, qreal s, bool m, qreal r)
+static const QString ANNOTATION = QStringLiteral("tabletmode-references");
+static const quint32 MAGIC = 0x544d5246;        // "TMRF"
+static const int MAX_SIDE = 2048;
+
+static QImage decode(const QByteArray &bytes, QByteArray *format = nullptr)
 {
-    QPixmap pm(path);
-    if (pm.isNull()) return false;
-    if (qMax(pm.width(), pm.height()) > 2048) pm = pm.scaled(2048, 2048, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    if (s < 0) s = qMin(1.0, 0.9 * qMin(qreal(width()) / pm.width(), qreal(height()) / pm.height()));
+    QBuffer buf(const_cast<QByteArray *>(&bytes));
+    buf.open(QIODevice::ReadOnly);
+    QImageReader r(&buf);
+    r.setAutoTransform(true);
+    if (format) *format = r.format().toLower();
+    return r.read();
+}
+
+/// the picture as it will be kept: PNG / JPEG of at most 2048 px (kept unchanged when it already is one)
+static bool prepare(QByteArray &bytes, QImage &img)
+{
+    QByteArray fmt;
+    img = decode(bytes, &fmt);
+    if (img.isNull()) return false;
+    const bool small = qMax(img.width(), img.height()) <= MAX_SIDE;
+    if (small && (fmt == "png" || fmt == "jpeg" || fmt == "jpg")) return true;
+    if (!small) img = img.scaled(MAX_SIDE, MAX_SIDE, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QByteArray out;
+    QBuffer buf(&out);
+    buf.open(QIODevice::WriteOnly);
+    const bool alpha = img.hasAlphaChannel();
+    if (!img.save(&buf, alpha ? "PNG" : "JPG", alpha ? -1 : 92)) return false;
+    bytes = out;
+    return true;
+}
+
+bool RefBoard::add(const QString &path)
+{
+    QFile f(path);                     // Qt reads content:// addresses on Android too
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    return addData(f.readAll());
+}
+
+bool RefBoard::addData(QByteArray bytes, const QString &src, const QString &url, bool hasPos, qreal x, qreal y,
+                       qreal s, bool m, qreal r)
+{
+    QImage img;
+    if (!prepare(bytes, img)) return false;
+    const QPixmap pm = QPixmap::fromImage(img);
+    if (s < 0) s = qMin(1.0, 0.9 * qMin(qreal(width()) / pm.width(), qreal(height()) / pm.height()) / zoom);
     if (!hasPos) {
         const int n = items.size();
         const QPointF cc = toBoard(QPointF(width() / 2.0, height() / 2.0));
@@ -46,7 +99,9 @@ bool RefBoard::add(const QString &path, bool hasPos, qreal x, qreal y, qreal s, 
         y = cc.y() + 24 * n;
     }
     RefItem it;
-    it.path = path;
+    it.data = bytes;
+    it.src = src;
+    it.url = url;
     it.pm = pm;
     it.x = x;
     it.y = y;
@@ -55,28 +110,44 @@ bool RefBoard::add(const QString &path, bool hasPos, qreal x, qreal y, qreal s, 
     it.r = r;
     items << it;
     sel = items.size() - 1;
+    ++gen;
     update();
     return true;
 }
 
-void RefBoard::save()
+void RefBoard::arrange(int from)
+{
+    const int n = items.size() - from;
+    if (n <= 0) return;
+    QRectF vr(toBoard(QPointF(0, 0)), toBoard(QPointF(width(), height())));
+    if (vr.width() < 10 || vr.height() < 10) vr = QRectF(0, 0, 340, 250);
+    const int cols = qBound(1, int(std::lround(std::sqrt(n * vr.width() / vr.height()))), n);
+    const int rows = (n + cols - 1) / cols;
+    const qreal cw = vr.width() / cols, ch = vr.height() / rows;
+    for (int k = 0; k < n; ++k) {
+        RefItem &it = items[from + k];
+        const int col = k % cols, row = k / cols;
+        it.s = qMax(0.02, qMin(cw * 0.92 / it.pm.width(), ch * 0.92 / it.pm.height()));
+        it.x = vr.left() + cw * (col + 0.5);
+        it.y = vr.top() + ch * (row + 0.5);
+        it.r = 0;
+    }
+    sel = -1;
+    update();
+}
+
+QString RefBoard::itemsJson() const
 {
     QJsonArray a;
     for (const RefItem &it : items)
-        a.append(QJsonObject{{"path", it.path}, {"x", it.x}, {"y", it.y}, {"s", it.s}, {"m", it.m}, {"r", it.r}});
-    setSetting("ref_items", QString::fromUtf8(QJsonDocument(a).toJson(QJsonDocument::Compact)));
+        a.append(QJsonObject{{"x", it.x}, {"y", it.y}, {"s", it.s}, {"m", it.m}, {"r", it.r}, {"src", it.src},
+                             {"url", it.url}});
+    return QString::fromUtf8(QJsonDocument(a).toJson(QJsonDocument::Compact));
 }
 
-void RefBoard::load()
+void RefBoard::save()
 {
-    const QJsonDocument d = QJsonDocument::fromJson(setting("ref_items", "[]").toUtf8());
-    for (const QJsonValue &v : d.array()) {
-        const QJsonObject o = v.toObject();
-        if (!o.contains("path")) continue;
-        add(o.value("path").toString(), o.contains("x"), o.value("x").toDouble(), o.value("y").toDouble(),
-            o.contains("s") ? o.value("s").toDouble() : -1, o.value("m").toBool(), o.value("r").toDouble());
-    }
-    sel = -1;
+    m_panel->storeInImage();
 }
 
 // ---- geometry
@@ -133,7 +204,9 @@ void RefBoard::paintEvent(QPaintEvent *)
     p.fillRect(rect(), T.chip);
     if (items.isEmpty()) {
         p.setPen(T.dim);
-        p.drawText(rect(), Qt::AlignCenter, "Tap + to add images");
+        p.drawText(rect().adjusted(12, 0, -12, 0), Qt::AlignCenter | Qt::TextWordWrap,
+                   m_panel->c->image() ? QStringLiteral("Tap + to add images")
+                                       : QStringLiteral("Open a picture: its references are kept inside it"));
         return;
     }
     p.translate(off);
@@ -381,7 +454,7 @@ ReferenceWindow::ReferenceWindow(Controller *ctrl, QWidget *parent)
         head->addWidget(b);
         return b;
     };
-    btn("tmRefAdd", "plus", "Add images", [this] { addImages(); });
+    addBtn = btn("tmRefAdd", "plus", "Add images (from the device or the web)", [this] { addImages(); });
     btn("tmRefMirror", "mirrorimg",
         "Flip everything here together (to flip one picture use the button under its box)", [this] { mirror(); });
     pickBtn = btn("tmRefPick", "eyedrop", "Eyedropper: tap an image to take its colour", [this] { togglePick(); }, true);
@@ -407,16 +480,180 @@ ReferenceWindow::ReferenceWindow(Controller *ctrl, QWidget *parent)
     fullH = h;
     resize(w, h);
     board->resize(w - 12, h - 70);
-    board->load();
     hide();
+    // the board belongs to the open picture: follow the active one, and take in pictures applied in the browser
+    auto *timer = new QTimer(this);
+    connect(timer, &QTimer::timeout, this, [this] {
+        syncImage();
+        if (++m_ticks % 4 == 0) importWeb();
+    });
+    timer->start(500);
+    connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState st) {
+        if (st == Qt::ApplicationActive) QTimer::singleShot(400, this, [this] { importWeb(); });
+    });
+    syncImage();
+}
+
+// ---- the board inside the picture
+void ReferenceWindow::storeInImage()
+{
+    KisImageSP im = m_img;
+    if (!im) return;
+    const QString json = board->itemsJson();
+    if (json == m_lastJson && board->gen == m_lastGen) return;      // only the view moved: the picture is unchanged
+    m_lastJson = json;
+    m_lastGen = board->gen;
+    if (board->items.isEmpty()) {
+        if (im->annotation(ANNOTATION)) im->removeAnnotation(ANNOTATION);
+        return;
+    }
+    const QJsonObject head{{"v", 1}, {"zoom", board->zoom}, {"ox", board->off.x()}, {"oy", board->off.y()},
+                           {"items", QJsonDocument::fromJson(json.toUtf8()).array()}};
+    QByteArray blob;
+    QDataStream ds(&blob, QIODevice::WriteOnly);
+    ds.setVersion(QDataStream::Qt_5_12);
+    ds << MAGIC << quint32(1) << QJsonDocument(head).toJson(QJsonDocument::Compact) << quint32(board->items.size());
+    for (const RefItem &it : board->items) ds << it.data;
+    im->addAnnotation(KisAnnotationSP(new KisAnnotation(ANNOTATION, QStringLiteral("Tablet Mode reference images"),
+                                                        blob)));
+}
+
+void ReferenceWindow::syncImage()
+{
+    KisImageSP cur = c->image();
+    if (cur.data() == m_imgRaw && (!cur || m_img.isValid())) return;
+    stopPick();
+    m_img = cur;
+    m_imgRaw = cur.data();
+    board->items.clear();
+    board->sel = -1;
+    board->off = QPointF(0, 0);
+    board->zoom = 1.0;
+    KisAnnotationSP a = cur ? cur->annotation(ANNOTATION) : KisAnnotationSP();
+    if (a) {
+        QByteArray blob = a->annotation();
+        QDataStream ds(&blob, QIODevice::ReadOnly);
+        ds.setVersion(QDataStream::Qt_5_12);
+        quint32 magic = 0, version = 0, n = 0;
+        QByteArray json;
+        ds >> magic >> version >> json >> n;
+        if (magic == MAGIC && version == 1) {
+            const QJsonObject head = QJsonDocument::fromJson(json).object();
+            const QJsonArray its = head.value("items").toArray();
+            board->zoom = head.value("zoom").toDouble(1.0);
+            board->off = QPointF(head.value("ox").toDouble(), head.value("oy").toDouble());
+            for (quint32 i = 0; i < n && ds.status() == QDataStream::Ok; ++i) {
+                QByteArray data;
+                ds >> data;
+                const QJsonObject o = its.at(int(i)).toObject();
+                board->addData(data, o.value("src").toString(), o.value("url").toString(), true,
+                               o.value("x").toDouble(), o.value("y").toDouble(), o.value("s").toDouble(1.0),
+                               o.value("m").toBool(), o.value("r").toDouble());
+            }
+        }
+    }
+    board->sel = -1;
+    m_lastJson = board->itemsJson();
+    m_lastGen = board->gen;
+    board->update();
+}
+
+bool ReferenceWindow::importWeb()
+{
+    const QString dir = WebRefs::dir();
+    if (dir.isEmpty()) return false;
+    QFile f(QDir(dir).filePath(QStringLiteral("applied.json")));
+    if (!f.exists()) return false;
+    syncImage();
+    if (!m_img.isValid()) {                 // nowhere to keep them yet: they wait for a picture
+        if (!m_waitNoted) c->flash(QStringLiteral("Open a picture to add the collected references to it"));
+        m_waitNoted = true;
+        return false;
+    }
+    m_waitNoted = false;
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    const QJsonArray a = QJsonDocument::fromJson(f.readAll()).array();
+    f.close();
+    f.remove();
+    const int from = board->items.size();
+    for (const QJsonValue &v : a) {
+        const QJsonObject o = v.toObject();
+        QFile img(o.value("file").toString());
+        if (!img.open(QIODevice::ReadOnly)) continue;
+        const QByteArray bytes = img.readAll();
+        img.close();
+        img.remove();
+        const QString page = o.value("page").toString();
+        const QString url = o.value("image").toString().isEmpty() ? o.value("url").toString()
+                                                                    : o.value("image").toString();
+        board->addData(bytes, page.isEmpty() ? url : page, url);
+    }
+    const int added = board->items.size() - from;
+    if (added <= 0) return false;
+    if (isHidden()) c->toggleReference();
+    board->arrange(from);
+    storeInImage();
+    c->flash(added == 1 ? QStringLiteral("Added 1 reference") : QStringLiteral("Added %1 references").arg(added));
+    return true;
+}
+
+QString ReferenceWindow::state() const
+{
+    QJsonArray a;
+    for (const RefItem &it : board->items) {
+        const QPointF tl = board->off + QPointF(it.x - it.pm.width() * it.s / 2, it.y - it.pm.height() * it.s / 2) * board->zoom;
+        a.append(QJsonObject{{"x", tl.x()}, {"y", tl.y()}, {"w", it.pm.width() * it.s * board->zoom},
+                             {"h", it.pm.height() * it.s * board->zoom}, {"src", it.src}, {"pw", it.pm.width()},
+                             {"ph", it.pm.height()}});
+    }
+    return QString::fromUtf8(QJsonDocument(QJsonObject{{"items", a}, {"bw", board->width()}, {"bh", board->height()},
+                                                       {"stored", m_img.isValid() && KisImageSP(m_img)->annotation(ANNOTATION)}})
+                                 .toJson(QJsonDocument::Compact));
 }
 
 void ReferenceWindow::addImages()
 {
-    const QStringList paths = QFileDialog::getOpenFileNames(
-        c->qwin, "Reference images", QString(), "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff)");
-    for (const QString &p : paths) board->add(p);
-    board->save();
+    QMenu *m = touchMenu(new QMenu(this));
+    m->setAttribute(Qt::WA_DeleteOnClose);
+    const bool has = bool(c->image());
+    QAction *dev = m->addAction(icon("folder"), QStringLiteral("From device…"), this, [this] { addFromDevice(); });
+    dev->setEnabled(has);
+    if (WebRefs::available()) {
+        const bool on = WebRefs::online();
+        QString text = on ? QStringLiteral("From web…") : QStringLiteral("From web  (no internet)");
+        const int waiting = WebRefs::basketCount();
+        if (waiting > 0) text += QStringLiteral("   ·   %1 collected").arg(waiting);
+        QAction *web = m->addAction(icon("ref"), text, this, [] { WebRefs::open(); });
+        web->setEnabled(has && on);
+    }
+    const int s = board->sel;
+    if (s >= 0 && s < board->items.size() && !board->items[s].src.isEmpty()) {
+        const QString src = board->items[s].src;
+        m->addSeparator();
+        m->addAction(QStringLiteral("Open the source page"), this, [src] { WebRefs::open(src); });
+        m->addAction(QStringLiteral("Copy the source link"), this, [this, src] {
+            QApplication::clipboard()->setText(src);
+            c->flash(QStringLiteral("Link copied"));
+        });
+    }
+    if (!has) m->addAction(QStringLiteral("Open a picture first: references are kept inside it"))->setEnabled(false);
+    m->popup(addBtn->mapToGlobal(QPoint(0, addBtn->height())));
+}
+
+void ReferenceWindow::addFromDevice()
+{
+    if (!c->image()) return;
+    KoFileDialog dlg(c->qwin, KoFileDialog::OpenFiles, QStringLiteral("tabletmode-references"));
+    dlg.setCaption(QStringLiteral("Reference images"));
+    dlg.setMimeTypeFilters({"image/png", "image/jpeg", "image/webp", "image/bmp", "image/gif", "image/tiff"});
+    const QStringList paths = dlg.filenames();
+    const int from = board->items.size();
+    int bad = 0;
+    for (const QString &p : paths)
+        if (!board->add(p)) ++bad;
+    if (board->items.size() - from > 1) board->arrange(from);       // several chosen together: a grid
+    storeInImage();
+    if (bad) c->flash(QStringLiteral("%1 file(s) couldn't be read as pictures").arg(bad));
 }
 
 void ReferenceWindow::mirrorSelected()
@@ -464,6 +701,7 @@ void ReferenceWindow::remove()
     if (board->sel >= 0 && board->sel < board->items.size()) {
         board->items.removeAt(board->sel);
         board->sel = -1;
+        ++board->gen;
         board->update();
         board->save();
     }
