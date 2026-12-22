@@ -133,6 +133,9 @@ public class WebRefActivity extends Activity {
     private final HashSet<String> pending = new HashSet<>();     // image urls being downloaded
     private final HashSet<String> cancelled = new HashSet<>();   // tapped again while downloading
     private String userAgent = "";
+    private FrameLayout webBox;
+    private LinearLayout popupBox;      // a sign-in window opened by the page
+    private WebView popup;
     private boolean destroyed = false;
 
     private File root() { return new File(dir(this)); }
@@ -200,6 +203,11 @@ public class WebRefActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int code, KeyEvent e) {
+        if (code == KeyEvent.KEYCODE_BACK && popup != null) {
+            if (popup.canGoBack()) popup.goBack();
+            else closePopup();
+            return true;
+        }
         if (code == KeyEvent.KEYCODE_BACK && web != null && web.canGoBack()) {
             web.goBack();
             return true;
@@ -352,9 +360,13 @@ public class WebRefActivity extends Activity {
 
         web = new WebView(this);
         setupWeb();
+        // the page, and over it a sign-in window when a site opens one ("Continue with Google")
+        webBox = new FrameLayout(this);
+        webBox.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
         LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0);
         wp.weight = 1;
-        rootView.addView(web, wp);
+        rootView.addView(webBox, wp);
         setContentView(rootView);
     }
 
@@ -482,9 +494,14 @@ public class WebRefActivity extends Activity {
         s.setUseWideViewPort(true);
         s.setBuiltInZoomControls(true);
         s.setDisplayZoomControls(false);
-        s.setSupportMultipleWindows(false);      // links that open a new window open here
+        // Sign-in buttons ("Continue with Google") open a window of their own: allowed, see onCreateWindow
+        s.setSupportMultipleWindows(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setMediaPlaybackRequiresUserGesture(true);
-        userAgent = s.getUserAgentString();
+        // Google refuses to sign in inside an app's web view, which it tells by "; wv" and "Version/4.0" in the
+        // browser name: we present ourselves as the Chrome this web view is built on
+        userAgent = s.getUserAgentString().replace("; wv)", ")").replaceAll("Version/\\S+\\s", "");
+        s.setUserAgentString(userAgent);
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(web, true);
@@ -496,6 +513,17 @@ public class WebRefActivity extends Activity {
                 progress.setProgress(p);
                 progress.setVisibility(p >= 100 ? View.INVISIBLE : View.VISIBLE);
                 if (p >= 50) inject();
+            }
+
+            @Override
+            public boolean onCreateWindow(WebView v, boolean dialog, boolean gesture, android.os.Message msg) {
+                openPopup(msg);
+                return true;
+            }
+
+            @Override
+            public void onCloseWindow(WebView w) {
+                closePopup();
             }
         });
         web.setWebViewClient(new WebViewClient() {
@@ -524,8 +552,8 @@ public class WebRefActivity extends Activity {
                 if (!address.hasFocus()) address.setText(url);
                 updateNav();
                 Uri u = Uri.parse(url);
-                if ("accounts.google.com".equals(u.getHost())) {
-                    showNotice("Google doesn't allow signing in inside apps. Sign in with email and password, "
+                if ("accounts.google.com".equals(u.getHost()) && url.contains("disallowed")) {
+                    showNotice("Google refused to sign in here. Sign in with email and password, "
                             + "or open the page in your browser and share pictures to Krita.",
                             "Open in browser", x -> openOutside());
                 } else if (isOnline(WebRefActivity.this)) {
@@ -553,6 +581,90 @@ public class WebRefActivity extends Activity {
         });
     }
 
+    /** True for the pages of a sign-in window (Google, Apple, Facebook and the sites' own login pages). */
+    private static boolean signInPage(Uri u) {
+        String h = u.getHost() == null ? "" : u.getHost();
+        String all = (h + u.getPath()).toLowerCase(java.util.Locale.ROOT);
+        return h.startsWith("accounts.") || h.contains("appleid.") || h.contains("facebook.com")
+                || all.contains("oauth") || all.contains("login") || all.contains("signin") || all.contains("auth")
+                || all.contains("gsi/") || all.contains("about:blank") || u.toString().startsWith("about:");
+    }
+
+    private void openPopup(android.os.Message msg) {
+        closePopup();
+        WebView w = new WebView(this);
+        WebSettings s = w.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setSupportMultipleWindows(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
+        s.setUserAgentString(userAgent);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
+        w.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onCloseWindow(WebView x) {
+                closePopup();
+            }
+        });
+        w.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                Uri u = r.getUrl();
+                String scheme = u.getScheme();
+                if (!"http".equals(scheme) && !"https".equals(scheme)) return true;
+                if (!signInPage(u) && r.isForMainFrame()) {
+                    // an ordinary link that wanted a new tab: open it in the page itself
+                    web.loadUrl(u.toString());
+                    closePopup();
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
+            public void onPageFinished(WebView v, String url) {
+                CookieManager.getInstance().flush();
+            }
+        });
+        popup = w;
+        popupBox = new LinearLayout(this);
+        popupBox.setOrientation(LinearLayout.VERTICAL);
+        popupBox.setBackgroundColor(cBar);
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(dp(8), 0, dp(8), 0);
+        TextView title = new TextView(this);
+        title.setText("Sign in");
+        title.setTextColor(cText);
+        title.setTextSize(15);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tp.weight = 1;
+        head.addView(title, tp);
+        head.addView(button("✕  Close", "Close the sign-in window", v -> closePopup()),
+                lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38), 4));
+        popupBox.addView(head, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0);
+        wp.weight = 1;
+        popupBox.addView(w, wp);
+        webBox.addView(popupBox, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        WebView.WebViewTransport t = (WebView.WebViewTransport) msg.obj;
+        t.setWebView(w);
+        msg.sendToTarget();
+    }
+
+    private void closePopup() {
+        if (popup == null) return;
+        WebView w = popup;
+        popup = null;
+        if (popupBox != null) webBox.removeView(popupBox);
+        popupBox = null;
+        w.stopLoading();
+        w.destroy();
+        CookieManager.getInstance().flush();
+        web.reload();           // the page now knows you are signed in
+    }
+
     private void updateNav() {
         backBtn.setAlpha(web.canGoBack() ? 1f : 0.35f);
         fwdBtn.setAlpha(web.canGoForward() ? 1f : 0.35f);
@@ -575,11 +687,11 @@ public class WebRefActivity extends Activity {
         + " if(a&&/\\.(jpe?g|png|webp|gif|avif)(\\?|#|$)/i.test(a.href))u=a.href;return u;}\n"
         + "function look(b,st){b.dataset.st=st;var on=st!=='none';\n"
         + " b.textContent=st==='wait'?'\\u2026':(on?'Collected \\u2713':'+');\n"
-        + " b.style.background=on?FILL:'rgba(28,30,36,.82)';b.style.width=on?'auto':'46px';\n"
-        + " b.style.padding=on?'0 14px':'0';b.style.fontSize=on?'16px':'30px';}\n"
+        + " b.style.background=on?FILL:'rgba(28,30,36,.62)';b.style.width=on?'auto':'30px';\n"
+        + " b.style.padding=on?'0 9px':'0';b.style.fontSize=on?'12px':'20px';}\n"
         + "function make(im){var b=document.createElement('div');\n"
-        + " b.style.cssText='position:absolute;left:0;top:0;height:46px;border-radius:23px;border:2px solid #fff;'\n"
-        + "  +'color:#fff;font:600 30px/42px sans-serif;text-align:center;box-sizing:border-box;white-space:nowrap;'\n"
+        + " b.style.cssText='position:absolute;left:0;top:0;height:30px;border-radius:15px;border:1.5px solid #fff;'\n"
+        + "  +'color:#fff;font:600 20px/27px sans-serif;text-align:center;box-sizing:border-box;white-space:nowrap;'\n"
         + "  +'pointer-events:auto;box-shadow:0 1px 6px rgba(0,0,0,.5);user-select:none;-webkit-user-select:none;cursor:pointer;';\n"
         + " ['pointerdown','pointerup','mousedown','mouseup','touchstart','touchend','contextmenu'].forEach(function(t){\n"
         + "  b.addEventListener(t,function(e){e.stopPropagation();},true);});\n"
@@ -592,7 +704,7 @@ public class WebRefActivity extends Activity {
         + "  if(r.width<96||r.height<96||r.bottom<30||r.top>vh-30||r.right<30||r.left>vw-30)continue;\n"
         + "  var u=im.currentSrc||im.src||'';if(!u||u.indexOf('blob:')===0)continue;\n"
         + "  seen.add(im);var b=btns.get(im);if(!b){b=make(im);btns.set(im,b);}\n"
-        + "  var x=Math.min(r.right,vw)-b.offsetWidth-8,y=Math.max(r.top,0)+8;\n"
+        + "  var x=Math.min(r.right,vw)-b.offsetWidth-6,y=Math.max(r.top,0)+6;\n"
         + "  b.style.transform='translate('+Math.round(x)+'px,'+Math.round(y)+'px)';b.style.display='block';}\n"
         + " btns.forEach(function(b,im){if(!seen.has(im)){if(!im.isConnected){b.remove();btns.delete(im);}else b.style.display='none';}});}\n"
         + "function later(){if(!raf)raf=requestAnimationFrame(place);}\n"

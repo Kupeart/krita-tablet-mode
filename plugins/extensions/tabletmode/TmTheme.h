@@ -139,13 +139,16 @@ class LongPress : public QObject
     Q_OBJECT
 public:
     LongPress(QAbstractButton *button, std::function<void()> handler, int ms = 500, bool keepDown = false);
-    bool fired() const { return m_fired; }
+    /// True after the hold fired, and for 1.5 s after it: on Android one pen press can reach a button twice
+    /// (its tablet and its touch copies), and the second press must not turn the hold into a tap.
+    bool fired() const { return m_fired || (m_firedAt.isValid() && m_firedAt.elapsed() < 1500); }
     QTimer *timer() { return &m_timer; }
 private:
     QPointer<QAbstractButton> m_button;
     std::function<void()> m_handler;
     bool m_keepDown;
     bool m_fired = false;
+    QElapsedTimer m_firedAt;
     int m_ms;
     QTimer m_timer;
 };

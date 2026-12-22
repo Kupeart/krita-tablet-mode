@@ -443,11 +443,13 @@ LongPress::LongPress(QAbstractButton *button, std::function<void()> handler, int
     m_timer.setSingleShot(true);
     connect(&m_timer, &QTimer::timeout, this, [this] {
         m_fired = true;
+        m_firedAt.start();
         if (!m_keepDown && m_button) m_button->setDown(false);
         if (m_handler) m_handler();
     });
     connect(button, &QAbstractButton::pressed, this, [this] {
         m_fired = false;
+        if (m_firedAt.isValid() && m_firedAt.elapsed() < 1500) return;      // a copy of the press that held
         m_timer.start(m_ms);
     });
     connect(button, &QAbstractButton::released, &m_timer, &QTimer::stop);

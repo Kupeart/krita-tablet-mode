@@ -401,6 +401,43 @@ def __main__(args):
         check("the eraser again: its own brush and size", erase.isChecked()
               and view.currentBrushPreset().name() == ename and abs(view.brushSize() - 77.0) < 0.6,
               str((view.currentBrushPreset().name(), view.brushSize())))
+        # long press on the Eraser opens all the brushes; a brush picked there erases (user 12-22 evening)
+        eb = shown(host, "tmEraserBtn")
+        QTest.mousePress(eb, Qt.LeftButton, Qt.NoModifier, QPoint(10, 10))
+        wait(900)
+        QTest.mouseRelease(eb, Qt.LeftButton, Qt.NoModifier, QPoint(10, 10))
+        wait(600)
+        lib = shown(host, "tmLibrary")
+        check("long press on the Eraser opens the brushes, still erasing", lib is not None and erase.isChecked(),
+              str((lib is not None, erase.isChecked(), view.currentBrushPreset().name())))
+        lv = shown(host, "tmLibraryList")
+        if lv is not None:
+            m = lv.model()
+            pick = None
+            for r in range(m.rowCount()):
+                nm = str(m.index(r, 0).data(Qt.DisplayRole) or "")
+                if nm and "eras" not in nm.lower() and nm != ename:
+                    pick = r
+                    break
+            if pick is not None:
+                idx = m.index(pick, 0)
+                lv.scrollTo(idx)
+                wait(300)
+                rect = lv.visualRect(idx)
+                QTest.mouseClick(lv.viewport(), Qt.LeftButton, Qt.NoModifier, rect.center())
+                wait(900)
+                picked = view.currentBrushPreset().name()
+                check("a brush picked from the long press erases with it", erase.isChecked() and picked != ename,
+                      str((picked, erase.isChecked())))
+                tap("tmEraserBtn")
+                wait(500)
+                tap("tmEraserBtn")
+                wait(500)
+                check("the eraser keeps that brush", erase.isChecked() and view.currentBrushPreset().name() == picked,
+                      str((view.currentBrushPreset().name(), erase.isChecked())))
+        if shown(host, "tmLibrary") is not None:
+            tap("tmLibraryClose")
+            wait(400)
         # a new picture starts as 'mouse': the first pen stroke used to load the pen's last brush and end erasing
         extra = k.createDocument(400, 300, "penswitch", "RGBA", "U8", "", 120.0)
         Krita.instance().writeSetting("tablet_mode", "one_picture", "false")
