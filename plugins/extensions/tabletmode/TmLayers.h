@@ -136,6 +136,7 @@ private:
     Controller *c;
     bool m_touching = false;
     bool m_hasPress = false;
+    bool m_penDown = false;     // a pen press taken as tablet events (Android hands those on unreliably)
     QPointF m_press;
     QPoint m_global0;
     int m_row0 = -1;

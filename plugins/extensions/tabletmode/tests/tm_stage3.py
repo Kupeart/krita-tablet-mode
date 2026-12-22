@@ -372,6 +372,97 @@ def __main__(args):
         wait(300)
     section("animation", animation)
 
+    # ---------------------------------------------------------------- eraser: own brush and size (12-22)
+    def eraser():
+        canvas = next((w for w in q.findChildren(QWidget)
+                       if w.metaObject().className() == "KisOpenGLCanvas2" and w.isVisible()), None)
+        Krita.instance().writeSetting("tablet_mode", "eraser_preset", "")
+        view = k.activeWindow().activeView()
+        erase = k.action("erase_action")
+        if erase.isChecked():
+            erase.trigger()
+        paint = view.currentBrushPreset().name()
+        view.setBrushSize(30.0)
+        wait(200)
+        tap("tmEraserBtn")
+        wait(500)
+        ename = view.currentBrushPreset().name()
+        check("the eraser starts with an eraser brush of its own", erase.isChecked() and ename != paint
+              and "eraser" in ename.lower(), str((paint, ename)))
+        view.setBrushSize(77.0)
+        wait(200)
+        tap("tmEraserBtn")
+        wait(500)
+        check("back to the pen: its brush and size", not erase.isChecked()
+              and view.currentBrushPreset().name() == paint and abs(view.brushSize() - 30.0) < 0.6,
+              str((view.currentBrushPreset().name(), view.brushSize())))
+        tap("tmEraserBtn")
+        wait(500)
+        check("the eraser again: its own brush and size", erase.isChecked()
+              and view.currentBrushPreset().name() == ename and abs(view.brushSize() - 77.0) < 0.6,
+              str((view.currentBrushPreset().name(), view.brushSize())))
+        # a new picture starts as 'mouse': the first pen stroke used to load the pen's last brush and end erasing
+        extra = k.createDocument(400, 300, "penswitch", "RGBA", "U8", "", 120.0)
+        Krita.instance().writeSetting("tablet_mode", "one_picture", "false")
+        v2 = k.activeWindow().addView(extra)
+        wait(1500)
+        erase2 = k.action("erase_action")
+        if not erase2.isChecked():
+            tap("tmEraserBtn")
+            wait(500)
+        before = (v2.currentBrushPreset().name(), erase2.isChecked())
+        c2 = next((w for w in q.findChildren(QWidget)
+                   if w.metaObject().className() == "KisOpenGLCanvas2" and w.isVisible()), None)
+        bridge("penStroke", c2.metaObject().className(), 0.3, 0.5, 0.6, 0.5, 0.8, 0, 0, 10)
+        wait(600)
+        after = (v2.currentBrushPreset().name(), erase2.isChecked())
+        check("the first pen stroke on a new picture keeps the eraser and its brush", before == after
+              and after[1], str((before, after)))
+        tap("tmEraserBtn")          # back to the pen for the rest
+        wait(400)
+        extra.setModified(False)
+        extra.close()
+        wait(800)
+        Krita.instance().writeSetting("tablet_mode", "one_picture", "true")
+        views = k.activeWindow().views()
+        if views:
+            k.activeWindow().showView(views[0])
+            k.setActiveDocument(views[0].document())
+        wait(800)
+        check("erasing is off again for the rest", not k.action("erase_action").isChecked())
+    section("eraser", eraser)
+
+    # ---------------------------------------------------------------- layers move with the pen (12-22)
+    def layer_drag():
+        root = doc.rootNode()
+        for nm in ("dragA", "dragB"):
+            root.addChildNode(doc.createNode(nm, "paintlayer"), None)
+        doc.refreshProjection()
+        wait(300)
+        if shown(host, "tmLayers") is None:
+            tap("tmLayersBtn")
+            wait(900)
+        lst = shown(host, "tmLayerList")
+        check("layers panel is open", lst is not None)
+        if lst is None:
+            return
+        rowh = lst.property("tmRowH") or 56
+        top0 = [n.name() for n in reversed(root.childNodes())]
+        y0 = rowh * 0.5 / lst.height()
+        y1 = rowh * 2.1 / lst.height()
+        bridge("penStroke", "tmLayerList", 0.5, y0, 0.5, y1, 0.6, 0, 0, 24)
+        wait(900)
+        top1 = [n.name() for n in reversed(root.childNodes())]
+        check("a pen drag moves a layer down the list", top1 != top0 and top1[1] == top0[0], str((top0, top1)))
+        for n in list(root.childNodes()):
+            if n.name() in ("dragA", "dragB"):
+                n.remove()
+        wait(300)
+        if shown(host, "tmLayers") is not None:
+            tap("tmLayersBtn")
+            wait(500)
+    section("layer drag with the pen", layer_drag)
+
     # ---------------------------------------------------------------- pen still paints in the mode
     def pen():
         canvas = next((w for w in q.findChildren(QWidget)

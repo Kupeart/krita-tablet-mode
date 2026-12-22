@@ -41,6 +41,8 @@
 #include <KisView.h>
 #include <KisViewManager.h>
 #include <KoCanvasController.h>
+#include <KoInputDevice.h>
+#include <KoToolManager.h>
 #include <kis_canvas2.h>
 #include <kis_canvas_controller.h>
 #include <kis_canvas_resource_provider.h>
@@ -1140,7 +1142,11 @@ void Controller::pickSmudge()
         flash(QStringLiteral("No smudge brush found"));
         return;
     }
-    if (checked(QStringLiteral("erase_action"))) act(QStringLiteral("erase_action"));
+    if (checked(QStringLiteral("erase_action"))) {
+        setSetting(QStringLiteral("eraser_size"), QString::number(rp()->size()));
+        setSetting(QStringLiteral("eraser_preset"), cur ? cur->name() : QString());
+        act(QStringLiteral("erase_action"));
+    }
     act(BRUSH);
     activatePreset(m_vm, r);
     if (docksMgr) docksMgr->closeUnpinned();
@@ -1185,10 +1191,57 @@ void Controller::pickTool(const QString &tool)
 
 void Controller::setEraser(bool on, const QString &presetName)
 {
-    if (!view()) return;
+    // The eraser and the pen each keep their own brush and their own size.
+    if (!view() || !rp()) return;
+    const bool was = checked(QStringLiteral("erase_action"));
+    if (was != on) {
+        setSetting(was ? QStringLiteral("eraser_size") : QStringLiteral("paint_size"), QString::number(rp()->size()));
+    }
     KisPaintOpPresetSP r = presetName.isEmpty() ? KisPaintOpPresetSP() : preset(presetName);
     if (r) activatePreset(m_vm, r);
     if (checked(QStringLiteral("erase_action")) != on) act(QStringLiteral("erase_action"));
+    if (was != on) {
+        const qreal size = setting(on ? QStringLiteral("eraser_size") : QStringLiteral("paint_size")).toDouble();
+        if (size > 0) rp()->setSize(size);
+    }
+    snapshotBrush();
+    toolChangedSoon();
+}
+
+QString Controller::defaultEraser() const
+{
+    const QStringList names = presetNames();
+    if (names.contains(QStringLiteral("a) Eraser Circle"))) return QStringLiteral("a) Eraser Circle");
+    for (const QString &n : names) {
+        if (n.contains(QLatin1String("eraser"), Qt::CaseInsensitive)) return n;
+    }
+    return QString();
+}
+
+void Controller::snapshotBrush()
+{
+    KisCanvasResourceProvider *r = rp();
+    if (!view() || !r || !r->currentPreset()) return;
+    m_brush.preset = r->currentPreset()->name();
+    m_brush.erase = checked(QStringLiteral("erase_action"));
+    m_brush.size = r->size();
+}
+
+void Controller::inputDeviceChanged(bool penTip)
+{
+    // Runs inside Krita's switch, before the stroke starts, so the very first stroke is already right.
+    // The eraser end of a pen keeps Krita's own behaviour (its own eraser brush).
+    KisCanvasResourceProvider *r = rp();
+    if (!active || !penTip || !view() || !r || m_brush.preset.isEmpty()) return;
+    const BrushState want = m_brush;
+    if (!r->currentPreset() || r->currentPreset()->name() != want.preset) {
+        KisPaintOpPresetSP p = preset(want.preset);
+        if (p) activatePreset(m_vm, p);
+    }
+    if (checked(QStringLiteral("erase_action")) != want.erase) act(QStringLiteral("erase_action"));
+    if (want.size > 0 && !qFuzzyCompare(r->size(), want.size)) r->setSize(want.size);
+    m_brush = want;
+    if (strip) strip->syncEraser();
     toolChangedSoon();
 }
 
@@ -1272,6 +1325,13 @@ void Controller::watchActions(bool on)
     for (const QMetaObject::Connection &cn : m_actionConnections) disconnect(cn);
     m_actionConnections.clear();
     if (!on) return;
+    // Krita keeps a brush per input device and loads the device's last brush when another one is first used
+    // on a picture (every new picture starts as 'mouse', so the first pen stroke switched): the eraser lost
+    // its brush and erasing went off. Put back what was in use.
+    m_actionConnections << connect(KoToolManager::instance(), &KoToolManager::inputDeviceChanged, this,
+                                   [this](const KoInputDevice &d) {
+                                       inputDeviceChanged(d.pointer() != KoInputDevice::Pointer::Eraser);
+                                   }, Qt::DirectConnection);
     for (const QString &name : {QStringLiteral("edit_undo"), QStringLiteral("edit_redo"), QStringLiteral("toggle_playback")}) {
         QAction *a = action(name);
         if (!a) continue;
@@ -1342,18 +1402,18 @@ void Controller::previousColor()
 
 void Controller::eraserTapped()
 {
-    // the eraser remembers its own brush; until you choose one in eraser mode it uses the same brush
+    // the eraser always has its own brush (Krita's eraser until you choose another one in eraser mode)
     if (!view() || !rp()) return;
     KisPaintOpPresetSP p = rp()->currentPreset();
     const QString name = p ? p->name() : QString();
     if (!checked(QStringLiteral("erase_action"))) {
         setSetting(QStringLiteral("paint_preset"), name);
-        const QString own = setting(QStringLiteral("eraser_preset"));
-        setEraser(true, own != name ? own : QString());
+        QString own = setting(QStringLiteral("eraser_preset"));
+        if (own.isEmpty() || !preset(own)) own = defaultEraser();
+        setEraser(true, own);
     } else {
-        const QString paint = setting(QStringLiteral("paint_preset"));
-        setSetting(QStringLiteral("eraser_preset"), name != paint ? name : QString());
-        setEraser(false, paint);
+        setSetting(QStringLiteral("eraser_preset"), name);
+        setEraser(false, setting(QStringLiteral("paint_preset")));
     }
 }
 
@@ -1375,6 +1435,7 @@ void Controller::usePreset(KisPaintOpPresetSP r)
         again();
         QTimer::singleShot(60, this, again);
     }
+    snapshotBrush();
 }
 
 void Controller::eraserButton()
@@ -1393,29 +1454,14 @@ void Controller::eraserButton()
 
 void Controller::eraserMenu(QWidget *button)
 {
-    // long press on the Eraser: which brush erases
+    // long press on the Eraser (user 12-22): straight to all the brushes, in eraser mode; the brush picked
+    // there becomes the eraser's own brush
     if (!button) return;
     if (currentTool() != BRUSH) act(BRUSH);
     if (!checked(QStringLiteral("erase_action"))) eraserTapped();
-    QMenu *m = touchMenu(new QMenu(button));
-    m->setAttribute(Qt::WA_DeleteOnClose, true);
-    m->addSection(QStringLiteral("Eraser brush"));
-    const QString own = setting(QStringLiteral("eraser_preset"));
-    QStringList names;
-    for (const QString &n : presetNames()) {
-        if (n.contains(QLatin1String("eras"), Qt::CaseInsensitive)) names << n;
-    }
-    for (const QString &n : names.mid(0, 14)) {
-        QAction *a = m->addAction(n, this, [this, n]() { usePreset(preset(n)); });
-        a->setCheckable(true);
-        a->setChecked(n == own);
-    }
-    if (!names.isEmpty()) m->addSeparator();
-    m->addAction(QStringLiteral("Choose from all brushes…"), this, [this]() { openLibrary(); });
-    m->addAction(QStringLiteral("Erase with the pen brush"), this, [this]() { eraserSameBrush(); });
-    m->exec(button->mapToGlobal(button->rect().bottomLeft()));
     if (strip) strip->syncEraser();
     toolChangedSoon();
+    openLibrary();
 }
 
 void Controller::eraserSameBrush()
@@ -2124,6 +2170,7 @@ void Controller::tick()
 {
     if (!active || !top || !strip) return;
     ++ticks;
+    snapshotBrush();
     if (ticks % 20 == 0 && !(watch && watch->drawing)) {     // Krita's colour scheme was changed: look again
         const QPalette pal = QApplication::palette();
         const QString sig = pal.color(QPalette::Window).name() + pal.color(QPalette::WindowText).name();

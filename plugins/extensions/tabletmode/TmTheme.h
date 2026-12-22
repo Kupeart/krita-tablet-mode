@@ -97,6 +97,8 @@ void setDropMark(QToolButton *b);
 bool fingerEvent(const QMouseEvent *e);
 /// Starts watching tablet events for fingerEvent() (call once the mode is on; harmless to repeat).
 void watchPointers();
+/// True while a pen touched the screen less than 250 ms ago (its mouse / touch copies are to be ignored).
+bool penRecent();
 
 /// A grip that moves its overlay (the given target) when dragged.
 class DragArea : public QWidget

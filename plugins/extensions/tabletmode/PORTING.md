@@ -89,3 +89,14 @@ Agreed 2026-12-16 for the tablet app only (the Python plugin has no browser). Ch
   every 2 s and when Krita comes back to the front (TmWebRefs.cpp, JNI). Pictures shared to Krita from other
   apps go there too. Desktop: no browser; `TM_WEBREFS_DIR` points the hand-over folder somewhere for the tests.
 - Not done (agreed): duplicate detection.
+
+## Tablet fixes (2026-12-22, from the first day on the MovinkPad)
+- Eraser: always its own brush (Krita's "a) Eraser Circle" until another one is picked while erasing) and its
+  own size (settings eraser_size / paint_size). Krita loads a per-device "last brush" the first time the pen
+  touches a new picture (each picture starts as 'mouse'); Controller::inputDeviceChanged puts the brush, size
+  and eraser mode back inside that switch, before the stroke. Long press on the top bar's Eraser opens all the
+  brushes (in eraser mode) instead of the short menu.
+- Layers: LayerList takes the pen as tablet events (Android delivered its copies as touches or not at all, so
+  pen drags never lifted a layer).
+- Warp, "draw your own points": Krita core fix in libs/image/kis_warptransform_worker.cc: with no points the
+  worker returned an empty layer, so everything vanished until the first point was placed.

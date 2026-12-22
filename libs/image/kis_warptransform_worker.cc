@@ -223,6 +223,14 @@ void KisWarpTransformWorker::run(KisPaintDeviceSP srcDev, KisPaintDeviceSP dstDe
 {
     KIS_SAFE_ASSERT_RECOVER_RETURN(*srcDev->colorSpace() == *dstDev->colorSpace());
 
+    // No points yet (custom points mode before the first one is placed): nothing moves, so the
+    // result is the source itself. Returning with the destination left empty made the whole layer
+    // vanish from the preview until a point was placed.
+    if (m_origPoint.isEmpty() && m_transfPoint.isEmpty()) {
+        dstDev->makeCloneFromRough(srcDev, srcDev->extent());
+        return;
+    }
+
     if (!m_warpMathFunction ||
         m_origPoint.isEmpty() ||
         m_origPoint.size() != m_transfPoint.size()) {

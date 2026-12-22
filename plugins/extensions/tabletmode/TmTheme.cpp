@@ -371,6 +371,12 @@ bool fingerEvent(const QMouseEvent *e)
     return !w || w->clock.elapsed() - w->lastTablet > 250;               // no pen event just before it
 }
 
+bool penRecent()
+{
+    PointerWatch *w = pointerWatch();
+    return w && w->clock.elapsed() - w->lastTablet < 250;
+}
+
 void setDropMark(QToolButton *b)
 {
     b->setIcon(icon(QStringLiteral("chevd")));

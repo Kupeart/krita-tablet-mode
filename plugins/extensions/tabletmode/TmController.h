@@ -169,6 +169,10 @@ public:
     void eraserButton();
     void eraserMenu(QWidget *button);
     void eraserSameBrush();
+    /// The eraser's own brush when none was chosen yet: Krita's "a) Eraser Circle" or another eraser.
+    QString defaultEraser() const;
+    /// Remembers the brush, size and eraser mode in use (the state to restore after a device switch).
+    void snapshotBrush();
     void colorDrag(const QPoint &gpos);
     void colorDrop(const QPoint &gpos);
 
@@ -290,6 +294,12 @@ private:
     QPointer<QAction> m_toggle;
     QTimer m_timer;
     QList<QMetaObject::Connection> m_actionConnections;
+    struct BrushState {
+        QString preset;
+        bool erase = false;
+        qreal size = 0;
+    } m_brush;
+    void inputDeviceChanged(bool penTip);
 
     struct Saved {
         QByteArray state;

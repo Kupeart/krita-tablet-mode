@@ -20,6 +20,7 @@
 #include <QPainter>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QTabletEvent>
 #include <QTouchEvent>
 #include <QVBoxLayout>
 
@@ -141,6 +142,7 @@ void LayerList::setRows(const QList<QPair<KisNodeSP, int>> &newRows, const QStri
 {
     rows = newRows;
     active = activeId;
+    setProperty("tmRowH", ROW_H);       // for the tests
     QSet<QString> ids;
     bases.clear();
     for (const auto &r : rows) {
@@ -923,6 +925,7 @@ void LayerList::keyPressEvent(QKeyEvent *e)
 
 void LayerList::mousePressEvent(QMouseEvent *e)
 {
+    if (m_penDown || penRecent()) return;           // the mouse copy of a pen press we already took
     if (e->button() == Qt::LeftButton) {
         m_touching = false;
         down(e->localPos());
@@ -931,11 +934,13 @@ void LayerList::mousePressEvent(QMouseEvent *e)
 
 void LayerList::mouseMoveEvent(QMouseEvent *e)
 {
+    if (m_penDown) return;
     move(e->localPos());
 }
 
 void LayerList::mouseReleaseEvent(QMouseEvent *e)
 {
+    if (m_penDown || penRecent()) return;
     up(e->localPos());
 }
 
@@ -950,6 +955,31 @@ int LayerList::upShift(qreal y) const
 bool LayerList::event(QEvent *ev)
 {
     const QEvent::Type t = ev->type();
+    // The pen is taken as tablet events: on Android its copies come as touches (a vertical move then
+    // scrolls instead of lifting the layer) or not at all, so dragging layers with the pen did nothing.
+    if (t == QEvent::TabletPress || t == QEvent::TabletMove || t == QEvent::TabletRelease) {
+        QTabletEvent *te = static_cast<QTabletEvent *>(ev);
+        const QPointF pos = te->posF() - QPointF(0, upShift(te->posF().y()));
+        if (t == QEvent::TabletPress) {
+            if (te->button() == Qt::LeftButton || te->buttons() & Qt::LeftButton || te->pressure() > 0) {
+                m_penDown = true;
+                m_touching = false;
+                m_two = false;
+                down(pos);
+            }
+        } else if (t == QEvent::TabletMove) {
+            if (!m_penDown) {
+                ev->ignore();           // hovering: nothing to do
+                return false;
+            }
+            move(pos);
+        } else if (m_penDown) {
+            m_penDown = false;
+            up(pos);
+        }
+        ev->accept();
+        return true;
+    }
     // below an opened panel the pointer is moved back up, so all the row arithmetic stays the same
     if (t == QEvent::MouseButtonPress || t == QEvent::MouseMove || t == QEvent::MouseButtonRelease
         || t == QEvent::MouseButtonDblClick) {
@@ -966,6 +996,10 @@ bool LayerList::event(QEvent *ev)
     if (t == QEvent::TouchBegin || t == QEvent::TouchUpdate || t == QEvent::TouchEnd || t == QEvent::TouchCancel) {
         QTouchEvent *te = static_cast<QTouchEvent *>(ev);
         const auto pts = te->touchPoints();
+        if (m_penDown || (t == QEvent::TouchBegin && penRecent())) {      // a pen's touch copy
+            ev->accept();
+            return true;
+        }
         if (t == QEvent::TouchCancel) {
             m_hold.stop();
             m_hasPress = false;
