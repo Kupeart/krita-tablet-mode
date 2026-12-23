@@ -23,6 +23,10 @@
 #include <QTouchEvent>
 #include <QtMath>
 
+#ifdef Q_OS_ANDROID
+#include <kacceleratormanager.h>
+#endif
+
 namespace Tm {
 
 namespace {
@@ -247,6 +251,32 @@ QPen pen(const QColor &color, qreal width, Qt::PenStyle style)
 QMenu *touchMenu(QMenu *menu)
 {
     menu->setStyleSheet(theme().menuQss());
+#ifdef Q_OS_ANDROID
+    // Qt on Android underlines every keyboard mnemonic (H̲ue, A̲djust) and there is no Alt key to use them:
+    // no automatic accelerators in our menus, and the "&" marks of Krita's own entries go when shown
+    if (!menu->property("tmNoMnemonics").toBool()) {
+        menu->setProperty("tmNoMnemonics", true);
+        KAcceleratorManager::setNoAccel(menu);
+        // on Show, not aboutToShow: some menus fill themselves in their own aboutToShow
+        struct NoMnemonics : QObject {
+            using QObject::QObject;
+            bool eventFilter(QObject *o, QEvent *e) override
+            {
+                if (e->type() == QEvent::Show)
+                    if (QMenu *m = qobject_cast<QMenu *>(o))
+                        for (QAction *a : m->actions()) {
+                            const QString t = a->text();
+                            if (!t.contains('&')) continue;
+                            QString clean = t;
+                            clean.replace(QLatin1String("&&"), QString(QChar(1))).remove('&').replace(QChar(1), '&');
+                            if (clean != t) a->setText(clean);
+                        }
+                return false;
+            }
+        };
+        menu->installEventFilter(new NoMnemonics(menu));
+    }
+#endif
     return menu;
 }
 
