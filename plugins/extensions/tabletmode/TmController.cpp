@@ -260,9 +260,22 @@ KisNodeSP Controller::activeNode() const
     return (m_vm && view()) ? m_vm->activeNode() : KisNodeSP();
 }
 
-void Controller::setActiveNode(KisNodeSP node)
+void Controller::setActiveNode(KisNodeSP node, bool retry)
 {
     if (!node || !m_vm || !m_vm->nodeManager()) return;
+    // a node added a moment ago gets its shape from a queued signal: activating it before that trips
+    // Krita's "shape" assert and the choice is lost (new canvas), so wait one turn of the event loop
+    KisDocument *doc = m_vm->document();
+    if (doc && !doc->shapeForNode(node)) {
+        if (retry) {
+            KisNodeWSP weak(node);
+            QTimer::singleShot(0, this, [this, weak] {
+                KisNodeSP n = weak;
+                if (n) setActiveNode(n, false);
+            });
+        }
+        return;
+    }
     KisNodeSelectionAdapter *a = m_vm->nodeManager()->nodeSelectionAdapter();
     if (a) a->setActiveNode(node);
 }

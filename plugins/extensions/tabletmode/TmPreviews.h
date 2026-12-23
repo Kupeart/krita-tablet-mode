@@ -34,7 +34,7 @@ class PreviewMaker : public QObject
 public:
     static const int W = 480;
     static const int H = 88;
-    static const int VERSION = 2;          ///< bump to repaint every cached preview
+    static const int VERSION = 3;          ///< bump to repaint every cached preview
 
     PreviewMaker(Controller *c, QObject *parent = nullptr);
     ~PreviewMaker() override;
@@ -65,6 +65,7 @@ private:
 
     Controller *c;
     QString m_dir;
+    QString m_why;            ///< why the last stroke came out empty (for the log)
     QHash<QString, QPixmap> m_pix;         ///< name -> pixmap; a null pixmap = cannot be previewed
     QStringList m_queue;
     QHash<QString, QString> m_md5;

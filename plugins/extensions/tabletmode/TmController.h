@@ -99,7 +99,7 @@ public:
     KisCanvas2 *canvas() const;
     KisCanvasResourceProvider *rp() const;
     KisNodeSP activeNode() const;
-    void setActiveNode(KisNodeSP node);
+    void setActiveNode(KisNodeSP node, bool retry = true);
     bool docIsAnimated(KisDocument *d) const;
     QList<QDockWidget *> docks() const;
     QDockWidget *findDock(const QString &namePart) const;

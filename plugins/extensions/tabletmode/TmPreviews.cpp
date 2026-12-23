@@ -158,9 +158,10 @@ void PreviewMaker::step()
         marker.remove();
     }
     if (!img.isNull()) {
-        img.save(path(name), "PNG");
+        if (!img.save(path(name), "PNG")) qWarning("tablet_mode preview '%s': not saved", qPrintable(name));
         m_pix.insert(name, QPixmap::fromImage(img));
     } else {
+        qWarning("tablet_mode preview '%s': empty (%s)", qPrintable(name), qPrintable(m_why));
         m_pix.insert(name, QPixmap());
     }
     Q_EMIT ready(name);
@@ -254,11 +255,18 @@ QImage PreviewMaker::stroke(KisPaintOpPresetSP original, bool withBase)
     }
     for (int i = 0; i + 1 < points.size(); ++i)
         m_image->addJob(id, new FreehandStrokeStrategy::Data(0, points[i], points[i + 1]));
-    m_image->addJob(id, new KisAsynchronousStrokeUpdateHelper::UpdateData(true));
+    // a BARRIER, not the default SEQUENTIAL: the brush engine renders its dabs in concurrent jobs, and a
+    // final update that runs before they finish finds nothing to paint (always the case on Android)
+    m_image->addJob(id, new KisAsynchronousStrokeUpdateHelper::UpdateData(true, KisStrokeJobData::BARRIER));
     m_image->endStroke(id);
     m_image->waitForDone();
 
     QImage out = dev->convertToQImage(nullptr, 0, 0, W, H).convertToFormat(QImage::Format_ARGB32);
+    m_why = QString("%1 base=%2 extent=%3,%4 %5x%6 size=%7 op=%8")
+                .arg(p->paintOp().id()).arg(withBase)
+                .arg(dev->exactBounds().x()).arg(dev->exactBounds().y())
+                .arg(dev->exactBounds().width()).arg(dev->exactBounds().height())
+                .arg(settings->paintOpSize()).arg(op);
     dev->clear();
     if (out.isNull()) return QImage();
     const QByteArray data(reinterpret_cast<const char *>(out.constBits()), out.sizeInBytes());
