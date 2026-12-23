@@ -24,6 +24,12 @@
 #include <kis_paint_device.h>
 #include <kis_paint_information.h>
 #include <kis_paint_layer.h>
+#include <kis_painter.h>
+#include <kis_distance_information.h>
+#include <KisGlobalResourcesInterface.h>
+#include <KisRunnableStrokeJobsInterface.h>
+#include <KisRunnableStrokeJobData.h>
+#include <brushengine/kis_paintop.h>
 #include <kis_paintop_settings.h>
 #include <kis_resources_snapshot.h>
 #include <KisViewManager.h>
@@ -221,8 +227,9 @@ QImage PreviewMaker::stroke(KisPaintOpPresetSP original, bool withBase)
     KisPaintDeviceSP dev = m_layer->paintDevice();
     dev->clear();
     QByteArray before;
+    QImage base;
     if (withBase) {
-        QImage base(W, H, QImage::Format_ARGB32);
+        base = QImage(W, H, QImage::Format_ARGB32);
         base.fill(Qt::transparent);
         const QRgb col = theme().text.rgba();
         // erasers cut through a solid block; smudge and blur need edges, so they get bars
@@ -261,26 +268,57 @@ QImage PreviewMaker::stroke(KisPaintOpPresetSP original, bool withBase)
     m_image->endStroke(id);
     m_image->waitForDone();
 
-    QImage out = dev->convertToQImage(nullptr, 0, 0, W, H).convertToFormat(QImage::Format_ARGB32);
-    m_why = QString("%1 base=%2 extent=%3,%4 %5x%6 size=%7 op=%8")
-                .arg(p->paintOp().id()).arg(withBase)
-                .arg(dev->exactBounds().x()).arg(dev->exactBounds().y())
-                .arg(dev->exactBounds().width()).arg(dev->exactBounds().height())
-                .arg(settings->paintOpSize()).arg(op);
-    dev->clear();
-    if (out.isNull()) return QImage();
-    const QByteArray data(reinterpret_cast<const char *>(out.constBits()), out.sizeInBytes());
-    if (withBase && data == before) return QImage();
-    bool any = false;
-    for (int y = 0; y < H && !any; ++y) {
-        const QRgb *line = reinterpret_cast<const QRgb *>(out.constScanLine(y));
-        for (int x = 0; x < W; ++x)
-            if (qAlpha(line[x])) {
-                any = true;
-                break;
+    // the stroke's pixels, or a null image when it left the layer as it was
+    auto result = [&]() -> QImage {
+        QImage out = dev->convertToQImage(nullptr, 0, 0, W, H).convertToFormat(QImage::Format_ARGB32);
+        if (out.isNull()) return QImage();
+        const QByteArray data(reinterpret_cast<const char *>(out.constBits()), out.sizeInBytes());
+        if (withBase && data == before) return QImage();
+        for (int y = 0; y < H; ++y) {
+            const QRgb *line = reinterpret_cast<const QRgb *>(out.constScanLine(y));
+            for (int x = 0; x < W; ++x)
+                if (qAlpha(line[x])) return out;
+        }
+        return QImage();
+    };
+    QImage img = result();
+    m_why = QString("%1 base=%2 size=%3 op=%4").arg(p->paintOp().id()).arg(withBase).arg(settings->paintOpSize()).arg(op);
+
+    if (img.isNull() || qEnvironmentVariableIsSet("TM_PREVIEW_DIRECT")) {   // the variable: tests of this path
+        // On Android the image's stroke leaves the layer untouched (desktop paints). Paint the same curve
+        // straight with a KisPainter: without a stroke it runs the engine's jobs at once, and the dabs the
+        // brush engine keeps for its asynchronous update are flushed here by hand.
+        dev->clear();
+        if (withBase) dev->convertFromQImage(base, nullptr, 0, 0);
+        KisPaintOpPresetSP q = original->cloneWithResourcesSnapshot(
+            KisGlobalResourcesInterface::instance(), m_res->canvasResourcesInterface(), nullptr);
+        if (q) {
+            q->settings()->setPaintOpSize(settings->paintOpSize());
+            KisPainter gc(dev);
+            gc.setPaintColor(ink);
+            gc.setCompositeOpId(op);
+            gc.setOpacityF(settings->paintOpOpacity());
+            gc.setMirrorInformation(QPointF(), false, false);
+            gc.setPaintOpPreset(q, m_layer, m_image);
+            if (KisPaintOp *engine = gc.paintOp()) {
+                KisDistanceInformation dist;
+                for (int i = 0; i + 1 < points.size(); ++i) gc.paintLine(points[i], points[i + 1], &dist);
+                for (int round = 0; round < 50; ++round) {
+                    QVector<KisRunnableStrokeJobData *> jobs;
+                    const bool more = engine->doAsynchronousUpdate(jobs).second;
+                    if (!jobs.isEmpty()) gc.runnableStrokeJobsInterface()->addRunnableJobs(jobs);
+                    if (!more && jobs.isEmpty()) break;
+                }
+                img = result();
+                m_why += img.isNull() ? " | direct: empty" : " | direct: painted";
+                if (!img.isNull()) qWarning("tablet_mode preview '%s': painted directly", qPrintable(p->name()));
+            } else {
+                m_why += " | direct: no engine";
             }
+        }
     }
-    return any ? out : QImage();
+    dev->clear();
+    return img;
 }
 
 }
