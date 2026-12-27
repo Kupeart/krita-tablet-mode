@@ -5,6 +5,8 @@
 #include "TmController.h"
 #include "TmIcons.h"
 #include "TmKapi.h"
+#include "TmPopup.h"
+#include "TmSettings.h"
 
 #include <QAction>
 #include <QHBoxLayout>
@@ -19,6 +21,10 @@
 #include <kis_image_animation_interface.h>
 
 namespace Tm {
+
+static QString selectionTool();
+static bool isSelectionTool(const QString &tool);
+
 
 namespace {
 // Adjust: the filters used most (possible Krita names, label)
@@ -165,10 +171,13 @@ TopBar::TopBar(Controller *ctrl, QWidget *parent)
     clearBtn = new IconButton(icon("clear_layer"), "Clear the layer");     // Clear lives in the layer card now
     clearBtn->hide();
     lay->addSpacing(8);
-    selectBtn = menuButton(actionIcon("KisToolSelectRectangular", "tool_rect_selection"), "Selection",
-                           [this](QMenu *m) { fillSelectionMenu(m); });
-    selectBtn->setObjectName("tmSelectBtn");
-    lay->addWidget(selectBtn);
+    // Selection (user 12-27): tap = the last selection tool, hold = all of them (icons), quick double tap = deselect
+    selectBtn = btn(selectionTool(), "Selection: tap = last selection tool, hold = all tools, double tap = deselect",
+                    nullptr, true, "tmSelectBtn");
+    m_selectHold = new LongPress(selectBtn, [this] {
+        if (c->popup) c->popup->toggle("seltools", selectBtn, [this](Popup *pop) { fillSelectionGrid(pop); });
+    });
+    connect(selectBtn, &QToolButton::clicked, this, &TopBar::selectClicked);
     transformBtn = btn("KisToolTransform", "Transform", [this] { c->pickTool("KisToolTransform"); }, false,
                        "tmTransformBtn");
     // the reference window always has its button here, so a closed window is never forgotten
@@ -283,6 +292,64 @@ void TopBar::fillKritaMenu(QMenu *m, const QString &key)
     }
 }
 
+static QString selectionTool()
+{
+    const QString t = setting(QStringLiteral("sel_last"), QStringLiteral("KisToolSelectOutline"));
+    return has(t) ? t : QStringLiteral("KisToolSelectOutline");
+}
+
+static bool isSelectionTool(const QString &tool)
+{
+    return tool.startsWith(QLatin1String("KisToolSelect"));
+}
+
+void TopBar::selectClicked()
+{
+    if (m_selectHold->fired()) {
+        selectBtn->setChecked(isSelectionTool(c->currentTool()));
+        return;
+    }
+    // Android can deliver one pen tap twice within a few ms: that is not a double tap
+    const qint64 gap = m_selectTap.isValid() ? m_selectTap.elapsed() : 100000;
+    m_selectTap.start();
+    if (gap > 90 && gap < 380) {
+        m_selectTap.invalidate();
+        c->deselectWithUndo();
+    } else if (gap >= 380) {
+        if (!isSelectionTool(c->currentTool())) c->pickTool(selectionTool());
+    }
+    selectBtn->setChecked(isSelectionTool(c->currentTool()));
+}
+
+void TopBar::fillSelectionGrid(Popup *pop)
+{
+    // icons only (user 12-27). Similar colour, colour pick and painting a selection live in the wand's own bar.
+    const char *rows[2][4] = {{"KisToolSelectOutline", "KisToolSelectRectangular", "KisToolSelectElliptical",
+                               "KisToolSelectPolygonal"},
+                              {"KisToolSelectMagnetic", "KisToolSelectPath", "KisToolSelectContiguous", nullptr}};
+    const char *tips[2][4] = {{"Lasso", "Rectangle", "Ellipse", "Polygon"},
+                              {"Magnetic", QT_TRANSLATE_NOOP("", "Bezier"), "Magic wand (and its special selections)",
+                               nullptr}};
+    for (int r = 0; r < 2; ++r) {
+        QList<Popup::IconEntry> entries;
+        for (int i = 0; i < 4; ++i) {
+            if (!rows[r][i] || !has(rows[r][i])) continue;
+            const QString t = rows[r][i];
+            entries << Popup::IconEntry{actionIcon(t), tips[r][i], [this, t] {
+                                            if (c->popup) c->popup->hide();
+                                            c->pickTool(t);
+                                        },
+                                        [this, t] {
+                                            const QString cur = c->currentTool();
+                                            return cur == t
+                                                || (t == QLatin1String("KisToolSelectContiguous")
+                                                    && cur == QLatin1String("KisToolSelectSimilar"));
+                                        }};
+        }
+        pop->iconRow(entries, false);
+    }
+}
+
 void TopBar::fillSelectionMenu(QMenu *m)
 {
     const struct { const char *action; const char *label; } tools[] = {
@@ -322,6 +389,16 @@ void TopBar::syncTools(const QString &tool, bool eraser)
     const bool eraserOn = tool == BRUSH && eraser;
     if (brushBtn->isChecked() != brushOn) brushBtn->setChecked(brushOn);
     if (eraserBtn->isChecked() != eraserOn) eraserBtn->setChecked(eraserOn);
+    // the selection button wears the icon of the selection tool used last
+    const bool selOn = isSelectionTool(tool);
+    if (selOn && tool != setting(QStringLiteral("sel_last"))) setSetting(QStringLiteral("sel_last"), tool);
+    const QString selIcon = selectionTool() == QLatin1String("KisToolSelectSimilar")
+        ? QStringLiteral("KisToolSelectContiguous") : selectionTool();
+    if (selIcon != m_selIcon) {
+        m_selIcon = selIcon;
+        selectBtn->setIcon(actionIcon(selIcon));
+    }
+    if (selectBtn->isChecked() != selOn) selectBtn->setChecked(selOn);
 }
 
 void TopBar::sync(KisDocument *doc, const QColor &color, bool animated)

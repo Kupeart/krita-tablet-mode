@@ -226,6 +226,7 @@ bool CanvasWatcher::eventFilter(QObject *obj, QEvent *ev)
     const bool penOrMouse = t == QEvent::TabletPress || t == QEvent::TabletRelease
         || t == QEvent::MouseButtonPress || t == QEvent::MouseButtonRelease;
     if (penOrMouse && penHandle(c, ev)) return true;
+    if (c->selAssist && c->selAssist->handle(obj, ev)) return true;
     if (c->lasso && c->lasso->handle(obj, ev)) return true;
     if (c->after) {
         switch (t) {

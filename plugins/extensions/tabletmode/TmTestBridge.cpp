@@ -161,4 +161,35 @@ bool TestBridge::penStroke(const QString &widget, double fx0, double fy0, double
     return true;
 }
 
+bool TestBridge::penPath(const QString &widget, const QString &points, double pressure, int steps)
+{
+    QList<QPointF> pts;
+    for (const QString &pp : points.split(';', Qt::SkipEmptyParts)) {
+        const QStringList xy = pp.split(',');
+        if (xy.size() == 2) pts << QPointF(xy[0].toDouble(), xy[1].toDouble());
+    }
+    if (pts.size() < 2) return false;
+    QWidget *w = find(widget);
+    if (!w || !w->window()->windowHandle()) return false;
+    QWindow *win = w->window()->windowHandle();
+    auto send = [&](const QPointF &f, Qt::MouseButtons buttons, double p) {
+        const QPointF local(f.x() * w->width(), f.y() * w->height());
+        const QPointF inWin = QPointF(w->mapTo(w->window(), local.toPoint()));
+        const QPointF global = QPointF(w->mapToGlobal(local.toPoint()));
+        QWindowSystemInterface::handleTabletEvent(win, inWin, global, int(QTabletEvent::Stylus),
+                                                  int(QTabletEvent::Pen), buttons, p, 0, 0, 0.0, 0.0, 0, 1,
+                                                  Qt::NoModifier);
+        pump(8);
+    };
+    send(pts.first(), Qt::NoButton, 0.0);
+    send(pts.first(), Qt::LeftButton, pressure);
+    steps = qMax(1, steps);
+    for (int k = 1; k < pts.size(); ++k) {
+        for (int i = 1; i <= steps; ++i) send(pts[k - 1] + (pts[k] - pts[k - 1]) * i / steps, Qt::LeftButton, pressure);
+    }
+    send(pts.last(), Qt::NoButton, 0.0);
+    pump(100);
+    return true;
+}
+
 }

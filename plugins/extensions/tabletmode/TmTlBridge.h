@@ -32,6 +32,8 @@ int toggleOnion(KisImageSP image, KisNodeSP node);
 bool moveKeys(KisImageSP image, KisNodeSP node, QList<int> frames, int delta);
 /// Delete several keyframes as ONE undo step.
 bool removeKeys(KisImageSP image, KisNodeSP node, QList<int> frames);
+/// Copy the drawing of one keyframe to another frame (one undo step); a drawing already there is replaced.
+bool pasteKey(KisImageSP image, KisNodeSP from, int fromTime, KisNodeSP to, int toTime);
 
 struct OnionOptions {
     bool valid = false;

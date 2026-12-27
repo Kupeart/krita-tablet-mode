@@ -11,6 +11,9 @@
 
 #include <functional>
 
+#include <kis_types.h>
+#include <kis_node.h>
+
 #include "TmTheme.h"
 
 class QAbstractButton;
@@ -66,6 +69,11 @@ public:
     void toggleWarpPoints();
     void toggleWarpMulti();
 
+    /// Paint a selection (user 12-27, a wand mode): the global selection mask becomes the active layer and the
+    /// brush paints white into it (the eraser takes away). Done (or picking a layer) puts everything back.
+    void setPaintSelection(bool on);
+    bool paintSel = false;
+
     QString kind;                   ///< "" until the first tool
     QString tool;
     int rowsUsed = 1;
@@ -76,6 +84,10 @@ Q_SIGNALS:
     void optionsRequested();
 
 private:
+    KisNodeWSP m_psNode;            ///< paint-a-selection: what to put back
+    QColor m_psColor;
+    QString m_psTool;
+    bool m_psMaskShown = false;
     void clearRow();
     struct FillSpin {
         QString name;
@@ -114,6 +126,8 @@ private:
     void clickGroup(const QString &tipStart);
     IconButton *dpadButton();
     void fillSelect();
+    void fillWandModes();
+    void fillPaintSel();
     void fillBrush();
     void fillQuickBrush(Popup *pop);
     void tapHold(IconButton *button, std::function<void()> tap, const QString &name,

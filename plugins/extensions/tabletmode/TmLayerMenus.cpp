@@ -510,7 +510,13 @@ void LayerActionsPanel::build()
     names.clear();
     const QString kind = nodeType(n);
     title->setText(QString::fromUtf8("%1  ·  %2").arg(kind == "grouplayer" ? "Folder" : "Layer", n->name()));
-    if (!kind.endsWith("mask")) opacityRow(n);
+    if (!kind.endsWith("mask")) {
+        opacityRow(n);
+        // user 12-27: selecting a layer's drawing sits at the top (also: double tap on its thumbnail)
+        LayersPanel *p = m_panel;
+        row("selectall", kind == "grouplayer" ? "Select content (folder)" : "Select content",
+            [p, n] { p->selectContents(n); }, -1, true);
+    }
     if (kind == "grouplayer") {
         folder(n);
     } else if (kind.endsWith("mask")) {
@@ -636,7 +642,6 @@ void LayerActionsPanel::layer(KisNodeSP n, bool vector)
     g.append({"paste", "Paste", actFn("paste_layer_from_clipboard"), -1, false});
     grid(g);
     row("blend", QString::fromUtf8("Blend mode…"), [this, n] { m_panel->blend->openFor(n, m_gpos); });
-    row("selectall", "Select opaque", actFn("selectopaque"));
     row("alpha", "Inherit alpha", [p, n] { setInheritAlpha(p->c->image(), n, !inheritAlpha(n)); },
         inheritAlpha(n) ? 1 : 0, false, true);
     if (vector) {
@@ -704,7 +709,6 @@ void LayerActionsPanel::folder(KisNodeSP n)
     row("blend", QString("Pass through") + (clip ? " (off while clipping)" : ""),
         [p, n, through] { setPassThrough(p->c->image(), n, !through); }, through ? 1 : 0, false, true, !clip);
     sep();
-    row("selectall", "Select opaque (folder)", actFn("selectopaque"));
     row("eyeoff", "Delete hidden layers", [p, n] { p->deleteHidden(n); });
     row("more", QString::fromUtf8("More…"), [this] { m_panel->settingsMenu(node, m_gpos); });
 }

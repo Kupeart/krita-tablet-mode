@@ -38,6 +38,12 @@
 #include <kis_selection_filters.h>
 #include <kis_undo_adapter.h>
 #include <commands/kis_set_global_selection_command.h>
+#include <kis_default_bounds.h>
+#include <KisImageResolutionProxy.h>
+#include <kis_selection_mask.h>
+#include <kis_group_layer.h>
+#include <kis_undo_adapter.h>
+#include <kis_image.h>
 
 namespace Tm {
 
@@ -319,8 +325,10 @@ IconButton *ActionRow::keyBtn(const QString &iconKey, int key, const QString &ti
 
 void ActionRow::setTool(const QString &t)
 {
-    const QString k = kindFor(t);
-    if (k == kind && ((k != "fill" && k != "shape") || t == tool)) return;
+    QString k = kindFor(t);
+    if (paintSel && k == "brush") k = "paintsel";
+    else if (paintSel) setPaintSelection(false);
+    if (k == kind && ((k != "fill" && k != "shape" && k != "select") || t == tool)) return;
     if (kind == "measure" && k != "measure" && c->measure) c->measure->clear();   // the line belongs to Measure
     kind = k;
     tool = t;
@@ -686,6 +694,9 @@ void ActionRow::fill(const QString &k)
     if (k == "select") {
         fillSelect();
         return;
+    } else if (k == "paintsel") {
+        fillPaintSel();
+        return;
     } else if (k == "brush") {
         fillBrush();
     } else if (k == "sampler") {
@@ -822,6 +833,8 @@ void ActionRow::fillSelect()
     QHBoxLayout *top = rows[0], *bottom = rows[1];
     Lasso *lasso = c->lasso;
     m_cur = top;
+    const bool wand = tool == QLatin1String("KisToolSelectContiguous") || tool == QLatin1String("KisToolSelectSimilar");
+    if (wand) fillWandModes();
     if (lasso && lasso->pending()) {
         btn("apply", QString(), "Close the shape and select it", false, [lasso] { lasso->close(); });
         btn("cancel", QString(), "Throw this shape away", false, [lasso] { lasso->cancel(); });
@@ -865,8 +878,130 @@ void ActionRow::fillSelect()
     btn("fill_sel", "fill_selection_foreground_color", "Fill the selection with the colour");
     btn("move_only", QString(), "Move what is selected (the Move tool; its D-pad nudges it)", false,
         [this] { c->pickTool("KritaTransform/KisToolMove"); });
+    btn("xform", QString(), "Transform what is selected", false, [this] { c->pickTool("KisToolTransform"); });
+    // To layer (user 12-27): tap = copy to a new layer, hold = cut out to a new layer
+    IconButton *tl = btn("pastenew", "copy_selection_to_new_layer", "To a new layer: tap = copy, hold = cut out");
+    if (tl) {
+        new LongPress(tl, [this] {
+            act(QStringLiteral("cut_selection_to_new_layer"));
+            c->flash("Cut out to a new layer", "Undo", [] { act(QStringLiteral("edit_undo")); });
+        });
+    }
+    // Rectangle / ellipse: a perfect square or circle (the tool's own ratio lock at 1:1)
+    if (tool == QLatin1String("KisToolSelectRectangular") || tool == QLatin1String("KisToolSelectElliptical")) {
+        addSep();
+        IconButton *sq = btn("square", QString(), "Perfect square / circle (locks the shape to 1:1)", true, [this] {
+            QDockWidget *dock = optionsDock();
+            QDoubleSpinBox *spin = dock ? dock->findChild<QDoubleSpinBox *>("doubleRatio") : nullptr;
+            QAbstractButton *lock = dock ? dock->findChild<QAbstractButton *>("lockRatioButton") : nullptr;
+            if (!spin || !lock) {
+                c->flash("The tool options are not ready yet");
+                return;
+            }
+            if (lock->isChecked() && qFuzzyCompare(spin->value(), 1.0)) {
+                lock->click();
+            } else {
+                spin->setValue(1.0);
+                if (!lock->isChecked()) lock->click();
+            }
+        });
+        QPointer<IconButton> g = sq;
+        m_live.append([this, g] {
+            QDockWidget *dock = optionsDock();
+            QDoubleSpinBox *spin = dock ? dock->findChild<QDoubleSpinBox *>("doubleRatio") : nullptr;
+            QAbstractButton *lock = dock ? dock->findChild<QAbstractButton *>("lockRatioButton") : nullptr;
+            if (g) g->setChecked(spin && lock && lock->isChecked() && qFuzzyCompare(spin->value(), 1.0));
+        });
+    }
     bottom->addStretch(1);
     m_cur = m_lay;
+}
+
+void ActionRow::fillWandModes()
+{
+    // the magic wand's special selections (user 12-27), one button each
+    struct M { const char *key, *tool, *tip; };
+    const M modes[] = {{"KisToolSelectContiguous", "KisToolSelectContiguous", "Wand: the touching area of one colour"},
+                       {"KisToolSelectSimilar", "KisToolSelectSimilar", "Colour: every pixel of the colour you tap"}};
+    for (const M &m : modes) {
+        const QString t = m.tool;
+        if (!has(t)) continue;
+        IconButton *b = new IconButton(actionIcon(t), m.tip, nullptr, QString(), true, sizes().btn - 4);
+        connect(b, &QToolButton::clicked, this, [this, t] { c->pickTool(t); });
+        m_cur->addWidget(b);
+        b->setChecked(tool == t);
+    }
+    btn("pencil", QString(), "Paint: paint the selection with a brush (the eraser takes away)", false,
+        [this] { setPaintSelection(true); });
+    addSep();
+}
+
+void ActionRow::fillPaintSel()
+{
+    QLabel *lab = new QLabel(QString::fromUtf8("Painting the selection · brush adds · eraser removes"));
+    m_cur->addWidget(lab);
+    lab->show();
+    btn("eraser_side", QString(), "Eraser: take away from the selection", true, [this] { c->eraserButton(); });
+    m_cur->addStretch(1);
+    IconButton *done = btn("apply", QString(), "Done painting the selection", false, [this] {
+        setPaintSelection(false);
+    }, "Done");
+    Q_UNUSED(done);
+    m_live.append([this] {
+        // a layer was picked in the panel: painting the selection ends by itself
+        KisNodeSP n = c->activeNode();
+        if (paintSel && (!n || !n->inherits("KisSelectionMask"))) {
+            QTimer::singleShot(0, this, [this] { setPaintSelection(false); });
+        }
+    });
+}
+
+void ActionRow::setPaintSelection(bool on)
+{
+    KisImageSP image = c->image();
+    QAction *show = action(QStringLiteral("show-global-selection-mask"));
+    if (on) {
+        if (!image || paintSel) return;
+        m_psNode = c->activeNode();
+        m_psColor = fgColor(c->vm());
+        m_psTool = tool;
+        if (!image->globalSelection()) {
+            KisSelectionSP sel = new KisSelection(new KisDefaultBounds(image),
+                                                  KisImageResolutionProxySP(new KisImageResolutionProxy(image)));
+            image->undoAdapter()->addCommand(new KisSetGlobalSelectionCommand(image, sel));
+            image->waitForDone();
+        }
+        m_psMaskShown = show && show->isChecked();
+        if (show && !show->isChecked()) show->trigger();
+        KisSelectionMaskSP mask = image->rootLayer()->selectionMask();
+        if (!mask) {
+            if (show && show->isChecked() != m_psMaskShown) show->trigger();
+            c->flash("Could not open the selection for painting");
+            return;
+        }
+        paintSel = true;
+        c->setActiveNode(mask);
+        setFg(c->vm(), Qt::white);
+        if (checked(QStringLiteral("erase_action"))) act(QStringLiteral("erase_action"));
+        c->pickTool(BRUSH);
+        kind.clear();
+        setTool(BRUSH);
+        c->flash("Paint the selection: brush adds, eraser takes away. Tap Done when finished.", QString(), nullptr,
+                 true);
+    } else {
+        if (!paintSel) return;
+        paintSel = false;
+        if (checked(QStringLiteral("erase_action"))) act(QStringLiteral("erase_action"));
+        if (m_psColor.isValid()) setFg(c->vm(), m_psColor);
+        if (show && show->isChecked() != m_psMaskShown) show->trigger();
+        KisNodeSP back = m_psNode.toStrongRef();
+        if (back) c->setActiveNode(back);
+        const QString t = m_psTool.isEmpty() ? QStringLiteral("KisToolSelectContiguous") : m_psTool;
+        kind.clear();
+        c->pickTool(t);
+        setTool(t);
+    }
+    c->relayout();
 }
 
 void ActionRow::fillBrush()

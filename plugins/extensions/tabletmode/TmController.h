@@ -54,6 +54,7 @@ class EdgeTabs;
 class Gallery;
 class GradientOverlay;
 class Lasso;
+class SelectAssist;
 class LayersPanel;
 class MeasureOverlay;
 class ModifierDrawer;
@@ -190,6 +191,7 @@ public:
     void quickMenu(const QPoint &gpos);
     void toolOptions();
     void lassoChanged();
+    void deselectWithUndo();          ///< Deselect, with "Deselected · Undo" for 3 s (user 12-27)
     void raisePanels();
     void toolChangedSoon();
     void syncTool();
@@ -240,6 +242,7 @@ public:
     QPointer<SideStrip> strip;
     QPointer<ModifierDrawer> mods;
     QPointer<Lasso> lasso;
+    QPointer<SelectAssist> selAssist;
     QPointer<Popup> popup;
     QPointer<ToolPanel> tools;
     QPointer<EdgeTabs> tabs;

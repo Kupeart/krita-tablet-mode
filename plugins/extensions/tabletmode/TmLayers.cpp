@@ -560,6 +560,15 @@ void LayerList::paintRow(QPainter &p, int i, KisNodeSP n, int depth, const QFont
     icon(n->visible() ? "eye" : "eyeoff").paint(&p, int(pr.eye.center().x() - side / 2.0),
                                                 int(pr.eye.center().y() - side / 2.0), side, side);
     p.restore();
+    if (m_eyeSlide && i == m_row0) {     // the live opacity while the eye is dragged
+        const QString pc = QString("%1%").arg(qRound(n->opacity() / 2.55));
+        const QRectF bub(pr.eye.left() - 58 * k, pr.eye.center().y() - 14 * k, 52 * k, 28 * k);
+        p.setPen(Qt::NoPen);
+        p.setBrush(T.hi);
+        p.drawRoundedRect(bub, 8 * k, 8 * k);
+        p.setPen(QColor(255, 255, 255));
+        p.drawText(bub, Qt::AlignCenter, pc);
+    }
 }
 
 bool LayerList::isBase(KisNodeSP n) const
@@ -590,6 +599,7 @@ void LayerList::down(const QPointF &pos)
     m_moved = false;
     m_held.clear();
     m_sliding = false;
+    m_eyeSlide = false;
     m_swiping = false;
     m_scrolling = false;
     m_clock.start();
@@ -613,6 +623,13 @@ void LayerList::move(const QPointF &pos)
         return;
     }
     const QPointF d = pos - m_press;
+    if (m_eyeSlide) {
+        const qreal k = sizes().scale;
+        const int v = qBound(0, m_eyeOp0 + qRound(d.x() * 255.0 / (220.0 * k)), 255);
+        if (m_row0 >= 0 && m_row0 < rows.size()) setOpacityLive(rows[m_row0].first, v);
+        update();
+        return;
+    }
     if (m_dragging) {
         if (qAbs(d.x()) + qAbs(d.y()) > 10) m_moved = true;
         m_dragY = pos.y();
@@ -639,6 +656,12 @@ void LayerList::move(const QPointF &pos)
     if (m_row0 < 0) return;
     KisNodeSP n = rows[m_row0].first;
     const int depth = rows[m_row0].second;
+    if (qAbs(d.x()) > qAbs(d.y()) && m_held.isEmpty() && parts(m_row0, depth).eye.contains(m_press)) {
+        m_eyeSlide = true;          // drag sideways on the eye: opacity (tap = show/hide, hold = solo)
+        m_eyeOp0 = int(n->opacity());
+        move(pos);
+        return;
+    }
     if (qAbs(d.x()) > qAbs(d.y())) {
         const QString i = nid(n);
         if (!swiped.isEmpty() && swiped != i) swiped.clear();
@@ -677,6 +700,10 @@ void LayerList::up(const QPointF &pos)
     const bool heldLong = m_clock.isValid() && m_clock.elapsed() >= HOLD_MS_LAYERS;
     if (m_sliding) {
         m_sliding = false;
+        m_panel->changed();
+    } else if (m_eyeSlide) {
+        m_eyeSlide = false;
+        update();
         m_panel->changed();
     } else if (m_swiping) {
         m_swiping = false;
@@ -844,6 +871,19 @@ void LayerList::tap(const QPointF &pos)
         n->setCollapsed(!n->collapsed());
         m_panel->refresh(true);
     } else if (pr.thumb.contains(pos)) {
+        // a second tap 90-380 ms later = select the layer's drawing (the 90 ms floor skips
+        // Android's doubled pen press)
+        const qint64 gap = m_thumbTap.isValid() ? m_thumbTap.elapsed() : 99999;
+        const bool twice = m_thumbTapId == nid(n) && gap >= 90 && gap < 380;
+        if (gap < 90 && m_thumbTapId == nid(n)) return;
+        m_thumbTapId = nid(n);
+        m_thumbTap.start();
+        if (twice) {
+            m_thumbTapId.clear();
+            if (m_panel->actions) m_panel->actions->hide();
+            m_panel->selectContents(n);
+            return;
+        }
         m_panel->clearSelection();
         m_panel->activate(n);
         if (m_panel->actions) m_panel->actions->openFor(n, gp);
@@ -1126,6 +1166,7 @@ LayersPanel::LayersPanel(Controller *ctrl, QWidget *parent)
     m_barLabel = new QLabel("");
     bl->addWidget(m_barLabel, 1);
     const struct { const char *key; const char *tip; std::function<void()> fn; } barBtns[] = {
+        {"selectall", "Select their content", [this] { selectContentsOf(selectedNodes()); }},
         {"group", "Group", [this] { groupSelected(); }}, {"merge", "Merge", [this] { mergeSelected(); }},
         {"delete", "Delete", [this] { deleteSelected(); }}, {"cancel", "Cancel", [this] { clearSelection(); }}};
     for (const auto &bb : barBtns) {
@@ -1171,6 +1212,19 @@ void LayersPanel::selectContents(KisNodeSP node)
     activate(node);
     act("selectopaque");
     c->flash(QString("Selected the contents of '%1'").arg(node->name()));
+}
+
+void LayersPanel::selectContentsOf(const QList<KisNodeSP> &nodes)
+{
+    // user 12-27 (B4): one selection from the drawings of several layers; the first replaces, the rest add
+    if (nodes.isEmpty()) return;
+    KisNodeSP keep = c->activeNode();
+    for (int i = 0; i < nodes.size(); ++i) {
+        activate(nodes[i]);
+        act(i == 0 ? "selectopaque" : "selectopaque_add");
+    }
+    if (keep) activate(keep);
+    c->flash(QString("Selected the contents of %1 layers").arg(nodes.size()));
 }
 
 void LayersPanel::solo(KisNodeSP node)

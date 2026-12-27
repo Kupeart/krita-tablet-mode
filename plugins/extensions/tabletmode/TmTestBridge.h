@@ -36,6 +36,9 @@ public Q_SLOTS:
     bool penStroke(const QString &widget, double fx0, double fy0, double fx1, double fy1, double pressure,
                    int xTilt, int yTilt, int steps);
 
+    /// a pen path through points "fx,fy;fx,fy;..." (fractions of the widget), `steps` moves per segment
+    bool penPath(const QString &widget, const QString &points, double pressure, int steps);
+
 private:
     explicit TestBridge(QObject *parent);
     QWidget *find(const QString &name) const;

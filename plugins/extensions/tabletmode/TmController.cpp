@@ -49,6 +49,7 @@
 #include <kis_coordinates_converter.h>
 #include <kis_group_layer.h>
 #include <kis_image.h>
+#include <kis_selection.h>
 #include <kis_node_manager.h>
 #include <kis_node_selection_adapter.h>
 
@@ -444,6 +445,7 @@ void Controller::disable()
         lasso->drop();
         lasso->deleteLater();
     }
+    if (selAssist) selAssist->deleteLater();
     if (after) after->deleteLater();
     for (const QPointer<QWidget> &w : m_widgets) {
         if (w) {
@@ -528,6 +530,7 @@ void Controller::build()
     mods = new ModifierDrawer(this, h);
     mods->hide();
     lasso = new Lasso(this);
+    selAssist = new SelectAssist(this);
     popup = new Popup(this, h);
     usedColors.clear();
     tools = new ToolPanel(this, h);
@@ -1186,6 +1189,7 @@ void Controller::backToPaint()
 
 void Controller::pickTool(const QString &tool)
 {
+    if (lasso && lasso->pending()) lasso->closeBeforeToolChange();    // an open lasso shape is kept, not lost
     if (tool == QLatin1String("tm:smudge")) {
         pickSmudge();
         return;
@@ -1372,10 +1376,13 @@ void Controller::clearLayer()
 {
     KisNodeSP n = activeNode();
     if (!doc() || !n || blocked(n)) return;
+    // Krita's clear only empties the selected area when there is a selection (user 12-27, C5)
+    const bool inSel = image() && image()->globalSelection();
     act(QStringLiteral("clear"));
     thumbDirty = ticks + 2;
     if (onion) onion->edited();
-    flash(QStringLiteral("Cleared: %1").arg(n->name()), QStringLiteral("Undo"), []() { act(QStringLiteral("edit_undo")); });
+    flash(inSel ? QStringLiteral("Cleared inside the selection: %1").arg(n->name())
+                : QStringLiteral("Cleared: %1").arg(n->name()), QStringLiteral("Undo"), []() { act(QStringLiteral("edit_undo")); });
 }
 
 // ================================================================ previous colour
@@ -1511,8 +1518,21 @@ void Controller::colorDrop(const QPoint &gpos)
         if (!w->rect().contains(local)) continue;
         KisNodeSP node = activeNode();
         if (!node || blocked(node)) return;
-        const QString prev = currentTool();
         noteColor();
+        // user 12-27 (C5): a colour dropped inside the selection fills the whole selection
+        KisSelectionSP sel = image() ? image()->globalSelection() : KisSelectionSP();
+        if (sel) {
+            const QPoint ip = widgetToImage(view(), QPointF(local)).toPoint();
+            if (sel->selectedExactRect().contains(ip) && sel->selected(ip.x(), ip.y()) > 127) {
+                act(QStringLiteral("fill_selection_foreground_color"));
+                thumbDirty = ticks + 2;
+                if (onion) onion->edited();
+                flash(QStringLiteral("Filled the selection"), QStringLiteral("Undo"),
+                      []() { act(QStringLiteral("edit_undo")); });
+                return;
+            }
+        }
+        const QString prev = currentTool();
         act(FILL);
         QPointer<QWidget> pw(w);
         QTimer::singleShot(150, this, [this, pw, local, prev]() {
@@ -1687,6 +1707,14 @@ void Controller::quickMenu(const QPoint &gpos)
 void Controller::toolOptions()
 {
     if (docksMgr) docksMgr->toggle(QStringLiteral("sharedtooldocker"));
+}
+
+void Controller::deselectWithUndo()
+{
+    KisImageSP img = image();
+    if (!img || !img->globalSelection()) return;
+    act(QStringLiteral("deselect"));
+    flash(QStringLiteral("Deselected"), QStringLiteral("Undo"), [] { act(QStringLiteral("reselect")); });
 }
 
 void Controller::lassoChanged()

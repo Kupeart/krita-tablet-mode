@@ -7,6 +7,8 @@
 #include <QPainter>
 #include <QSet>
 
+#include <cmath>
+
 #include <KisView.h>
 #include <kis_canvas2.h>
 #include <kis_coordinates_converter.h>
@@ -35,6 +37,38 @@ OnionOverlay::OnionOverlay(Controller *ctrl, QWidget *parent)
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
     setAttribute(Qt::WA_NoSystemBackground, true);
     hide();
+    m_watch.setInterval(40);
+    connect(&m_watch, &QTimer::timeout, this, &OnionOverlay::watch);
+    m_settle.setSingleShot(true);
+    m_settle.setInterval(220);
+    connect(&m_settle, &QTimer::timeout, this, [this] {
+        m_smooth = true;
+        follow();
+    });
+    m_prefetch.setSingleShot(true);
+    m_prefetch.setInterval(30);
+    connect(&m_prefetch, &QTimer::timeout, this, &OnionOverlay::prefetchStep);
+}
+
+void OnionOverlay::watch()
+{
+    // cheap checks only; follow() does the work when something really changed
+    KisImageSP image = c->image();
+    if (!image || !on || playing) return;
+    const int cur = curTime(image);
+    QTransform tr;
+    const bool moved = transform(&tr) && tr != m_lastTr;
+    if (cur != m_lastCur || moved) follow();
+}
+
+void OnionOverlay::prefetchStep()
+{
+    KisImageSP image = c->image();
+    KisNodeSP node = image ? c->activeNode() : KisNodeSP();
+    if (!node || !on || playing || m_wanted.isEmpty()) return;
+    const auto w = m_wanted.takeFirst();
+    ghost(node, image, w.first, QColor::fromRgb(w.second));
+    if (!m_wanted.isEmpty()) m_prefetch.start();
 }
 
 // ------------------------------------------------------------ outside events
@@ -69,7 +103,15 @@ void OnionOverlay::edited()
     const int act = activeKey(keys(node, image), cur);
     bool dropped = false;
     for (int t : {act, cur}) {
-        if (m_ghosts.remove(ghostKey(id, t))) dropped = true;
+        const QString pre = ghostKey(id, t) + "|";
+        for (auto it = m_ghosts.begin(); it != m_ghosts.end();) {
+            if (it.key().startsWith(pre)) {
+                it = m_ghosts.erase(it);
+                dropped = true;
+            } else {
+                ++it;
+            }
+        }
     }
     if (dropped) gen += 1;
 }
@@ -126,36 +168,59 @@ void OnionOverlay::neighbours(KisNodeSP node, KisImageSP image, const Tl::OnionO
     }
 }
 
-QImage OnionOverlay::ghost(KisNodeSP node, KisImageSP image, int t, const QColor &color)
+OnionOverlay::Ghost *OnionOverlay::ghost(KisNodeSP node, KisImageSP image, int t, const QColor &color)
 {
-    const QString k = ghostKey(nid(node), t);
-    auto it = m_ghosts.constFind(k);
-    if (it != m_ghosts.constEnd() && it->color == color.rgb()) return it->img;
-    const int w = image->width(), h = image->height();
-    QImage res;
-    const QImage src = frameImage(node, t, QRect(0, 0, w, h));
+    // one entry per frame and colour: the drawing on screen is wanted in both colours (it turns "before"
+    // when flipping forward and "after" when flipping back)
+    const QString k = ghostKey(nid(node), t) + "|" + QString::number(color.rgb());
+    auto it = m_ghosts.find(k);
+    if (it != m_ghosts.end()) return &it.value();
+    Ghost g;
+    g.color = color.rgb();
+    QPoint off;
+    const QImage src = frameDrawing(node, t, QRect(0, 0, image->width(), image->height()), &off);
     if (!src.isNull()) {
-        QImage paper(w, h, QImage::Format_RGB32);
-        paper.fill(Qt::white);
-        QPainter qp(&paper);
-        qp.drawImage(0, 0, src);
-        qp.end();
-        QImage gray = paper.convertToFormat(QImage::Format_Grayscale8);
-        gray.invertPixels();                    // lines light, paper dark -> becomes the opacity
-        QImage img(w, h, QImage::Format_ARGB32);
-        img.fill(color);
-        img.setAlphaChannel(gray);
-        res = img.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        // one pass: how dark each pixel would look on white paper becomes the ghost's opacity
+        // (white and see-through parts vanish), in the ghost's colour, premultiplied
+        const int w = src.width(), h = src.height();
+        QImage img(w, h, QImage::Format_ARGB32_Premultiplied);
+        const int cr = color.red(), cg = color.green(), cb = color.blue();
+        for (int y = 0; y < h; ++y) {
+            const QRgb *in = reinterpret_cast<const QRgb *>(src.constScanLine(y));
+            QRgb *out = reinterpret_cast<QRgb *>(img.scanLine(y));
+            for (int x = 0; x < w; ++x) {
+                const QRgb p = in[x];
+                const int a = qAlpha(p);
+                if (!a) {
+                    out[x] = 0;
+                    continue;
+                }
+                const int lum = (qRed(p) * 77 + qGreen(p) * 151 + qBlue(p) * 28) >> 8;
+                const int d = a * (255 - lum) / 255;
+                out[x] = qRgba(cr * d / 255, cg * d / 255, cb * d / 255, d);
+            }
+        }
+        g.img[0] = img;
+        g.off = off;
+        g.none = false;
     }
-    m_ghosts.insert(k, Ghost{res, color.rgb()});
-    return res;
+    return &m_ghosts.insert(k, g).value();
+}
+
+const QImage &OnionOverlay::level(Ghost *g, int lv)
+{
+    if (g->img[lv].isNull() && lv > 0) {
+        const QImage &up = level(g, lv - 1);
+        g->img[lv] = up.scaled(qMax(1, up.width() / 2), qMax(1, up.height() / 2), Qt::IgnoreAspectRatio,
+                               Qt::SmoothTransformation);
+    }
+    return g->img[lv];
 }
 
 Tl::OnionOptions OnionOverlay::options()
 {
-    m_optsAge += 1;
-    if (!m_opts.valid || m_optsAge > 8) {        // reading Krita's docker is slow: about once a second
-        m_optsAge = 0;
+    if (!m_opts.valid || !m_optsTime.isValid() || m_optsTime.elapsed() > 1000) {   // reading Krita's docker is slow
+        m_optsTime.start();
         m_opts = Tl::onionOptions(c->qwin);
     }
     return m_opts;
@@ -185,8 +250,11 @@ void OnionOverlay::follow()
     const bool show = on && !playing && node && cv && parentWidget();
     if (!show) {
         if (!isHidden()) hide();
+        if (m_watch.isActive() && (!on || !image)) m_watch.stop();
+        if (playing) m_wanted.clear();
         return;
     }
+    if (!m_watch.isActive()) m_watch.start();
     if (geometry() != parentWidget()->rect()) setGeometry(parentWidget()->rect());
     if (isHidden()) {
         QWidget::show();
@@ -199,11 +267,21 @@ bool OnionOverlay::compose(KisImageSP image, KisNodeSP node, QWidget *cv)
 {
     const Tl::OnionOptions opts = options();
     QTransform tr;
+    m_lastCur = curTime(image);
     if (!opts.valid || !opts.opacity || !transform(&tr)) {
         const bool was = !m_comp.isNull();
         m_comp = QImage();
         m_compSig.clear();
         return was;
+    }
+    // while the view moves (zoom, pan, turn) draw fast; smooth once it stays still
+    if (tr != m_lastTr) {
+        m_lastTr = tr;
+        if (m_trMoved.isValid() && m_trMoved.elapsed() < 400) {
+            m_smooth = false;
+            m_settle.start();
+        }
+        m_trMoved.start();
     }
     int act = -1;
     QList<int> before, after;
@@ -217,12 +295,34 @@ bool OnionOverlay::compose(KisImageSP image, KisNodeSP node, QWidget *cv)
     parts << QString::number(opts.opacity) << QString::number(cols[0].rgb()) << QString::number(cols[1].rgb());
     for (qreal v : {tr.m11(), tr.m12(), tr.m21(), tr.m22(), tr.dx(), tr.dy()}) parts << QString::number(v, 'g', 10);
     parts << QString::number(tl.x()) << QString::number(tl.y()) << QString::number(size.width())
-          << QString::number(size.height()) << QString::number(gen);
+          << QString::number(size.height()) << QString::number(gen) << QString::number(m_smooth);
     const QString sig = parts.join(',');
     if (sig == m_compSig) return false;
     m_compSig = sig;
+    // ghosts the next flip either way will need: the drawing on screen and the next key on each side
+    m_wanted.clear();
+    {
+        const QList<int> ks = keys(node, image);
+        if (act >= 0) m_wanted << qMakePair(act, cols[0].rgb()) << qMakePair(act, cols[1].rgb());
+        const int lastAfter = after.isEmpty() ? act : after.last();
+        const int firstBefore = before.isEmpty() ? act : before.last();
+        for (int t : ks) {
+            if (t > lastAfter && lastAfter >= 0) {
+                m_wanted << qMakePair(t, cols[1].rgb());
+                break;
+            }
+        }
+        for (int i = ks.size() - 1; i >= 0; --i) {
+            if (firstBefore >= 0 && ks[i] < firstBefore) {
+                m_wanted << qMakePair(ks[i], cols[0].rgb());
+                break;
+            }
+        }
+        if (!before.isEmpty()) m_wanted << qMakePair(before.first(), cols[1].rgb());   // flip back: it turns "after"
+    }
     if (before.isEmpty() && after.isEmpty()) {
         m_comp = QImage();
+        if (!m_wanted.isEmpty()) m_prefetch.start();
         return true;
     }
     const qreal dpr = devicePixelRatioF();
@@ -230,32 +330,41 @@ bool OnionOverlay::compose(KisImageSP image, KisNodeSP node, QWidget *cv)
     img.setDevicePixelRatio(dpr);
     img.fill(Qt::transparent);
     QPainter p(&img);
-    p.setRenderHint(QPainter::SmoothPixmapTransform);
-    p.setTransform(tr);
+    p.setRenderHint(QPainter::SmoothPixmapTransform, m_smooth);
+    // zoomed out: draw a smaller copy of each ghost (much less to scale on every change)
+    const qreal scale = std::sqrt(qAbs(tr.determinant())) * dpr;
+    int lv = 0;
+    for (qreal s2 = scale; lv < 3 && s2 < 0.6; s2 *= 2) ++lv;
     const qreal base = opts.opacity / 100.0;
     const QList<int> *groups[2] = {&before, &after};
     for (int gi = 0; gi < 2; ++gi) {
         const QList<int> &group = *groups[gi];
         for (int i = group.size() - 1; i >= 0; --i) {
-            const QImage g = ghost(node, image, group[i], cols[gi]);
-            if (!g.isNull()) {
-                p.setOpacity(qMax(0.1, base * (1.0 - 0.3 * i)));
-                p.drawImage(0, 0, g);
-            }
+            Ghost *g = ghost(node, image, group[i], cols[gi]);
+            if (!g || g->none) continue;
+            const QImage &im = level(g, lv);
+            p.setOpacity(qMax(0.1, base * (1.0 - 0.3 * i)));
+            QTransform t = QTransform::fromScale(1 << lv, 1 << lv);
+            t *= QTransform::fromTranslate(g->off.x(), g->off.y());
+            t *= tr;
+            p.setTransform(t);
+            p.drawImage(0, 0, im);
         }
     }
     p.end();
     m_comp = img;
     m_compAt = tl;
-    // ghosts of drawings that are not neighbours any more are let go (memory: 8 MB each at 1920x1080)
+    // ghosts of drawings that are not neighbours (or made ahead) any more are let go
     QSet<QString> keep;
     for (int t : before + after) keep.insert(ghostKey(nid(node), t));
-    if (m_ghosts.size() > keep.size() + 6) {
+    for (const auto &w : m_wanted) keep.insert(ghostKey(nid(node), w.first));
+    if (m_ghosts.size() > keep.size() + 4) {
         for (auto it = m_ghosts.begin(); it != m_ghosts.end();) {
-            if (keep.contains(it.key())) ++it;
+            if (keep.contains(it.key().left(it.key().lastIndexOf('|')))) ++it;
             else it = m_ghosts.erase(it);
         }
     }
+    if (!m_wanted.isEmpty()) m_prefetch.start();
     return true;
 }
 

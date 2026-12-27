@@ -2,6 +2,7 @@
  *  SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "TmKapi.h"
+#include "TmSettings.h"
 
 #include <QAction>
 #include <QApplication>
@@ -12,6 +13,10 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QSqlQuery>
+#ifdef Q_OS_ANDROID
+#include <QAndroidJniObject>
+#include <QtAndroid>
+#endif
 
 #include <KisDocument.h>
 #include <KisMainWindow.h>
@@ -508,6 +513,45 @@ QImage frameImage(KisNodeSP node, int frame, const QRect &rect)
     KisPaintDeviceSP dev = new KisPaintDevice(*node->paintDevice(), KritaUtils::DeviceCopyMode::CopySnapshot);
     key->writeFrameToDevice(dev);
     return dev->convertToQImage(nullptr, rect.x(), rect.y(), rect.width(), rect.height());
+}
+
+QImage frameDrawing(KisNodeSP node, int frame, const QRect &clip, QPoint *offset)
+{
+    KisRasterKeyframeChannel *ch = rasterChannel(node);
+    if (!ch || !node->paintDevice()) return QImage();
+    KisRasterKeyframeSP key = ch->keyframeAt<KisRasterKeyframe>(frame);
+    if (!key) return QImage();
+    KisPaintDeviceSP dev = new KisPaintDevice(*node->paintDevice(), KritaUtils::DeviceCopyMode::CopySnapshot);
+    key->writeFrameToDevice(dev);
+    const QRect r = dev->exactBounds() & clip;
+    if (offset) *offset = r.topLeft();
+    if (r.isEmpty()) return QImage();
+    const KoColorSpace *cs = dev->colorSpace();
+    if (cs->colorModelId() == RGBAColorModelID && cs->colorDepthId() == Integer8BitsColorDepthID) {
+        // 8-bit RGBA is stored B,G,R,A per pixel: the same bytes as QImage ARGB32, no colour conversion
+        QImage img(r.size(), QImage::Format_ARGB32);
+        if (img.bytesPerLine() == r.width() * 4) {
+            dev->readBytes(img.bits(), r);
+            return img;
+        }
+    }
+    return dev->convertToQImage(nullptr, r.x(), r.y(), r.width(), r.height());
+}
+
+void hapticTick()
+{
+#ifdef Q_OS_ANDROID
+    if (!settingBool(QStringLiteral("haptics"), true)) return;
+    QtAndroid::runOnAndroidThread([] {
+        QAndroidJniObject act = QtAndroid::androidActivity();
+        if (!act.isValid()) return;
+        QAndroidJniObject win = act.callObjectMethod("getWindow", "()Landroid/view/Window;");
+        if (!win.isValid()) return;
+        QAndroidJniObject view = win.callObjectMethod("getDecorView", "()Landroid/view/View;");
+        // HapticFeedbackConstants.CLOCK_TICK = 4, FLAG_IGNORE_VIEW_SETTING = 1
+        if (view.isValid()) view.callMethod<jboolean>("performHapticFeedback", "(II)Z", jint(4), jint(1));
+    });
+#endif
 }
 
 }

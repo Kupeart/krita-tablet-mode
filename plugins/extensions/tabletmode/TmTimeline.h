@@ -6,6 +6,7 @@
 
 #include <QPointer>
 #include <QSet>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QWidget>
 
@@ -120,14 +121,15 @@ private:
     QTimer m_long;
 };
 
-/// A jog / shuttle: pushing the knob left or right sets a speed, and it keeps flipping until released.
+/// A flip wheel: the ruler moves with the finger or pen, and every mark that passes the middle is one frame (or
+/// one drawing). A quick hand moves further (marks count for more), a slow hand steps one by one. On Android
+/// each step gives a short tick from the vibration motor, so the flipping can be felt.
 class Scrubber : public QWidget
 {
     Q_OBJECT
 public:
     explicit Scrubber(QWidget *parent = nullptr);
-    int interval() const;
-    qreal offset = 0;
+    qreal offset = 0;           ///< how far the ruler has moved (for drawing it)
 Q_SIGNALS:
     void stepped(int dir);
 protected:
@@ -137,12 +139,15 @@ protected:
     void hideEvent(QHideEvent *e) override;
     void paintEvent(QPaintEvent *e) override;
 private:
-    void tick();
     void release();
+    qreal stepPx() const;
     bool m_down = false;
-    int m_x0 = 0;
-    int m_dir = 0;
-    QTimer m_timer;
+    qreal m_lastX = 0;
+    qreal m_acc = 0;            ///< movement not yet turned into a step
+    QElapsedTimer m_lastT;
+    qreal m_speed = 0;          ///< px per ms, smoothed
+    int m_flash = 0;            ///< the knob lights up for a moment after a step
+    QTimer m_fade;
 };
 
 class FlipBox : public Panel
@@ -158,7 +163,8 @@ public:
     Scrubber *scrub;
     QLabel *caption;
     TextButton *by;
-    IconButton *firstBtn, *backBtn, *playBtn, *nextBtn, *lastBtn, *openBtn;
+    IconButton *firstBtn, *backBtn, *playBtn, *nextBtn, *lastBtn, *openBtn, *modeBtn;
+    void syncMode();
     QLabel *counter;
     QString playIcon;
 private:
@@ -210,6 +216,9 @@ public:
     int preferredHeight() const;
     void step(int direction, int byDrawing = -1);     ///< byDrawing -1 = as the Drawings / Frames switch says
     void play();
+    void stopPlay();
+    void cycleMode();
+    QString playMode() const;   ///< "loop", "once" or "pingpong" (user 12-27, F3)
     void deleteKeys(QList<int> frames = QList<int>());
     void clearFrame(int frame = -1);
     void moveKeys(const QList<int> &frames, int delta);
@@ -239,6 +248,10 @@ Q_SIGNALS:
     void stateChanged(const QString &state);
 
 private:
+    void copyDrawing(int frame);
+    void pasteDrawing(int frame);          ///< -1 = the current frame
+    KisNodeWSP m_clipNode;
+    int m_clipTime = -1;
     void toggleFloat();
     void flipMoved();
     void gripMoved();
@@ -272,6 +285,11 @@ private:
     QString m_onionNode;
     bool m_onionNodeSet = false;
     QTimer m_follow;
+    QTimer m_player;            ///< our own player for ping-pong (Krita only plays forward)
+    int m_dir = 1;
+    bool m_once = false;        ///< Krita is playing in "once" mode: stop at the end
+    int m_onceLast = -1;
+    void playTick();
 };
 
 }

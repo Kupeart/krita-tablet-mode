@@ -195,6 +195,30 @@ bool removeKeys(KisImageSP image, KisNodeSP node, QList<int> frames)
     return true;
 }
 
+bool pasteKey(KisImageSP image, KisNodeSP from, int fromTime, KisNodeSP to, int toTime)
+{
+    // a copy of one drawing at another frame (user 12-27): a drawing already there is replaced
+    KisKeyframeChannel *src = raster(from);
+    KisKeyframeChannel *dst = raster(to);
+    if (!image || !src || !dst || !src->keyframeAt(fromTime)) return false;
+    if (from == to && fromTime == toTime) return false;
+    if (toTime > clipEnd(image)) setClipEnd(image, toTime);
+    KisNodeSP a = from, b = to;
+    KUndo2Command *cmd = new KisCommandUtils::LambdaCommand(
+        kundo2_noi18n("Paste Drawing"), [a, b, fromTime, toTime]() -> KUndo2Command * {
+            KisKeyframeChannel *s = a->getKeyframeChannel(KisKeyframeChannel::Raster.id());
+            KisKeyframeChannel *d = b->getKeyframeChannel(KisKeyframeChannel::Raster.id());
+            if (!s || !d || !s->keyframeAt(fromTime)) return nullptr;
+            std::unique_ptr<KUndo2Command> parent(new KUndo2Command());
+            if (d->keyframeAt(toTime)) d->removeKeyframe(toTime, parent.get());
+            KisKeyframeChannel::copyKeyframe(s, fromTime, d, toTime, parent.get());
+            return parent.release();
+        });
+    KisProcessingApplicator::runSingleCommandStroke(image, cmd, KisStrokeJobData::BARRIER, KisStrokeJobData::EXCLUSIVE);
+    image->waitForDone();
+    return true;
+}
+
 // ---------------------------------------------------------------- onion-skin options
 OnionOptions onionOptions(QMainWindow *qwin)
 {

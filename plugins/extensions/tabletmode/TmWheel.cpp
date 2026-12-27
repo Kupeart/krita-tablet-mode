@@ -561,6 +561,11 @@ WheelPanel::WheelPanel(Controller *ctrl, QWidget *parent)
     , c(ctrl)
 {
     setObjectName("tmWheel");
+    // the colour history is kept between sessions (user 12-27, F5)
+    for (const QString &h : setting("recent_colors", "").split(',', Qt::SkipEmptyParts)) {
+        const QColor col(h);
+        if (col.isValid()) recent << col;
+    }
     setAcceptDrops(true);
     setAttribute(Qt::WA_AcceptTouchEvents, true);
     grabGesture(Qt::PinchGesture);
@@ -1087,6 +1092,9 @@ void WheelPanel::pushRecent(const QColor &col)
     recent.removeAll(col);
     recent.prepend(col);
     recent = recent.mid(0, 30);
+    QStringList hex;
+    for (const QColor &x : recent) hex << x.name(QColor::HexArgb);
+    setSetting("recent_colors", hex.join(','));
     if (page == 3) fillPage();
     update();
 }

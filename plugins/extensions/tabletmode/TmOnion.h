@@ -4,9 +4,12 @@
 #ifndef TM_ONION_H
 #define TM_ONION_H
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
 #include <QPoint>
+#include <QTimer>
+#include <QTransform>
 #include <QWidget>
 
 #include <kis_types.h>
@@ -21,6 +24,10 @@ class KisImage;
 /// every ghost is made from the drawn lines only (white becomes see-through), tinted for before and after.
 /// Counted in drawings (keyframes), from the drawing that is on screen. paintEvent only copies one ready
 /// picture; it is made again only when the drawing, zoom or pan changed. Hidden while the animation plays.
+/// Speed: a ghost holds only the drawn part of its frame (read straight from the layer, no colour conversion),
+/// keeps smaller copies for a zoomed-out view, and the ghosts the next flip will need are made ahead of time.
+/// A frame change is seen within 40 ms (own watch timer), and while the view moves the picture is drawn fast
+/// and made smooth once the view stays still.
 namespace Tm {
 
 class Controller;
@@ -53,24 +60,37 @@ protected:
 private:
     QList<int> keys(KisNodeSP node, KisImageSP image);
     static int activeKey(const QList<int> &keys, int cur);
-    QImage ghost(KisNodeSP node, KisImageSP image, int t, const QColor &color);
+    struct Ghost {
+        QImage img[4];          ///< full size, 1/2, 1/4, 1/8 (made when first needed)
+        QPoint off;             ///< top left of the drawn part, in image pixels
+        QRgb color = 0;
+        bool none = true;
+    };
+    Ghost *ghost(KisNodeSP node, KisImageSP image, int t, const QColor &color);
+    static const QImage &level(Ghost *g, int lv);
+    void watch();
+    void prefetchStep();
     Tl::OnionOptions options();
     QWidget *canvasWidget() const;
     bool transform(QTransform *out) const;
     bool compose(KisImageSP image, KisNodeSP node, QWidget *cv);
 
     Controller *c;
-    struct Ghost {
-        QImage img;
-        QRgb color;
-    };
     QHash<QString, Ghost> m_ghosts;     ///< "node id|frame"
+    QTimer m_watch;                     ///< 40 ms: notices a new frame or a moving view at once
+    QTimer m_settle;                    ///< the view stopped moving: draw the smooth picture
+    QTimer m_prefetch;
+    QList<QPair<int, QRgb>> m_wanted;   ///< ghosts to make ahead (frame, colour)
+    int m_lastCur = -1;
+    QTransform m_lastTr;
+    QElapsedTimer m_trMoved;
+    bool m_smooth = true;
+    QElapsedTimer m_optsTime;
     QList<int> m_keys;
     QString m_keysOf;
     bool m_keysOfSet = false;
     int m_keysAt = -1;
     Tl::OnionOptions m_opts;
-    int m_optsAge = 0;
     QImage m_comp;
     QPoint m_compAt;
     QString m_compSig;

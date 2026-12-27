@@ -88,6 +88,10 @@ bool hasKey(KisNodeSP node, int frame);               ///< a raster keyframe at 
 QList<int> keyTimes(KisNodeSP node);                  ///< every raster keyframe, sorted
 /// A copy of the layer's drawing at a keyframe (an empty image when there is none).
 QImage frameImage(KisNodeSP node, int frame, const QRect &rect);                     ///< stays the same for one open picture
+/// Only the drawn part of a keyframe (inside clip), as ARGB32 (not premultiplied); offset = its top left.
+QImage frameDrawing(KisNodeSP node, int frame, const QRect &clip, QPoint *offset);
+/// A very short tick from the vibration motor (Android; does nothing elsewhere or when "haptics" is off).
+void hapticTick();
 QString docName(KisDocument *doc);                    ///< the title, like libkis Document.name()
 
 }

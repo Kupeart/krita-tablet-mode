@@ -52,6 +52,7 @@ private:
     void tabView();
     void tabAnim();
     void tabSettings();
+    void tabHelp();
     void fillRecent(QMenu *m);
     void fillMoreFile(QMenu *m);
     void fillAllMenus(QMenu *m);
@@ -63,6 +64,7 @@ private:
     Controller *c;
     QList<std::function<void()>> m_live;
     QHash<QString, TextButton *> m_tabBtns;
+    QToolButton *m_helpBtn = nullptr;
     QStringList m_tabOrder;
     QScrollArea *m_area;
     QPointer<QWidget> m_body;

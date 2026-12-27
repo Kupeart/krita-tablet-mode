@@ -143,6 +143,8 @@ private:
     bool m_moved = false;
     QString m_held;                 // "", "eye", "thumb"
     bool m_sliding = false;
+    bool m_eyeSlide = false;        // a sideways drag that starts on the eye sets the opacity
+    int m_eyeOp0 = 255;
     bool m_swiping = false;
     QString m_swipeId;
     qreal m_swipeBase = 0;
@@ -165,6 +167,9 @@ private:
     // double tap on the name = rename
     QString m_lastTapId;
     QElapsedTimer m_lastTap;
+    // double tap on the thumbnail = select its drawing
+    QString m_thumbTapId;
+    QElapsedTimer m_thumbTap;
     QLineEdit *m_editor = nullptr;
     KisNodeSP m_renaming;
 };
@@ -178,6 +183,7 @@ public:
     LayersPanel(Controller *c, QWidget *parent = nullptr);
     void setPinned(bool on);
     void selectContents(KisNodeSP node);
+    void selectContentsOf(const QList<KisNodeSP> &nodes);
     void solo(KisNodeSP node);
     void refresh(bool force = false, bool thumbs = false);
     void changed();

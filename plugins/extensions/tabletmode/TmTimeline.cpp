@@ -442,9 +442,7 @@ bool FrameStrip::event(QEvent *ev)
 
 // ====================================================================== the scrubber in the flip box
 namespace {
-const int STEP_PX = 16;          // spacing of the ruler marks
-const int DEAD = 6;              // px around the middle that do nothing
-const qreal SLOW = 2.0, FAST = 24.0;          // steps per second
+const qreal STEP_BASE = 20.0;    // px of hand movement for one step when moving slowly (times the UI size)
 }
 
 Scrubber::Scrubber(QWidget *parent)
@@ -454,43 +452,52 @@ Scrubber::Scrubber(QWidget *parent)
     setFixedHeight(int(40 * sizes().scale));
     setMinimumWidth(int(220 * sizes().scale));
     setAttribute(Qt::WA_AcceptTouchEvents, false);
-    connect(&m_timer, &QTimer::timeout, this, &Scrubber::tick);
+    m_fade.setInterval(30);
+    connect(&m_fade, &QTimer::timeout, this, [this] {
+        m_flash = qMax(0, m_flash - 1);
+        if (!m_flash) m_fade.stop();
+        update();
+    });
 }
 
-int Scrubber::interval() const
+qreal Scrubber::stepPx() const
 {
-    const qreal reach = qMax(1.0, width() / 2.0 - 10 - DEAD);
-    const qreal t = qBound(0.0, (std::abs(offset) - DEAD) / reach, 1.0);
-    return int(1000 / (SLOW + (FAST - SLOW) * t * t));
-}
-
-void Scrubber::tick()
-{
-    if (m_dir) {
-        Q_EMIT stepped(m_dir);
-        m_timer.start(interval());
-    }
+    return STEP_BASE * sizes().scale;
 }
 
 void Scrubber::mousePressEvent(QMouseEvent *e)
 {
     m_down = true;
-    m_x0 = e->pos().x();
+    m_lastX = e->localPos().x();
+    m_acc = 0;
+    m_speed = 0;
+    m_lastT.start();
 }
 
 void Scrubber::mouseMoveEvent(QMouseEvent *e)
 {
     if (!m_down) return;
-    const int dx = e->pos().x() - m_x0;
-    offset = qBound(-width() / 2.0 + 10, qreal(dx), width() / 2.0 - 10);
-    const int way = std::abs(dx) <= DEAD ? 0 : (dx > 0 ? 1 : -1);
-    if (way != m_dir) {
-        m_dir = way;
-        m_timer.stop();
-        if (way) {
-            Q_EMIT stepped(way);          // the first one at once
-            m_timer.start(qMax(250, interval()));
-        }
+    const qreal x = e->localPos().x();
+    const qreal dx = x - m_lastX;
+    m_lastX = x;
+    const qreal ms = qMax<qreal>(1, m_lastT.restart());
+    m_speed = 0.6 * m_speed + 0.4 * (std::abs(dx) / ms);
+    // a quick hand moves further: up to 3 steps per mark
+    const qreal gain = qBound(1.0, 1.0 + (m_speed - 0.4) * 1.5, 3.0);
+    m_acc += dx * gain;
+    offset += dx;
+    const qreal step = stepPx();
+    int n = 0;
+    while (std::abs(m_acc) >= step && n < 12) {
+        const int dir = m_acc > 0 ? 1 : -1;
+        m_acc -= dir * step;
+        Q_EMIT stepped(dir);
+        ++n;
+    }
+    if (n) {
+        hapticTick();
+        m_flash = 6;
+        m_fade.start();
     }
     update();
 }
@@ -498,8 +505,7 @@ void Scrubber::mouseMoveEvent(QMouseEvent *e)
 void Scrubber::release()
 {
     m_down = false;
-    m_dir = 0;
-    m_timer.stop();
+    m_acc = 0;
     offset = 0.0;
     update();
 }
@@ -521,20 +527,22 @@ void Scrubber::paintEvent(QPaintEvent *)
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
     const qreal w = width(), h = height();
+    const qreal step = stepPx();
+    // the marks move with the hand: one mark = one step
+    const qreal shift = std::fmod(std::fmod(offset, step) + step, step);
     p.setPen(pen(T.dim, 1));
-    const qreal shift = m_down ? std::fmod(std::fmod(offset, STEP_PX) + STEP_PX, STEP_PX) : 0;
-    qreal x = 8 + shift;
-    while (x < w - 6) {
-        const bool bigMark = int((x - shift - 8) / STEP_PX) % 4 == 0;
-        p.drawLine(QPointF(x, h / 2 - (bigMark ? 8 : 4)), QPointF(x, h / 2 + (bigMark ? 8 : 4)));
-        x += STEP_PX / 2.0;
+    for (qreal x = std::fmod(w / 2, step) + shift - step; x < w - 4; x += step) {
+        if (x < 4) continue;
+        const qreal dist = std::abs(x - w / 2) / (w / 2);
+        const qreal tall = 10 - 5 * dist;
+        p.drawLine(QPointF(x, h / 2 - tall), QPointF(x, h / 2 + tall));
     }
     p.setPen(pen(T.edge, 1));
     p.drawLine(QPointF(6, h / 2), QPointF(w - 6, h / 2));
-    const qreal kx = w / 2 + offset;
-    p.setPen(pen(T.edge, 1));
-    p.setBrush(T.text);
-    p.drawRoundedRect(QRectF(kx - 7, h / 2 - 12, 14, 24), 4, 4);
+    const qreal kx = w / 2;
+    p.setPen(pen(m_flash ? T.hi : T.edge, m_flash ? 2 : 1));
+    p.setBrush(m_flash ? T.hi : T.text);
+    p.drawRoundedRect(QRectF(kx - 3, h / 2 - 14, 6, 28), 3, 3);
 }
 
 // ====================================================================== flip box
@@ -590,6 +598,10 @@ FlipBox::FlipBox(Timeline *tl, QWidget *parent)
     nextBtn = mk("tmFlipNext", "tl_nextkey", "Next frame (hold = keep going)", [tl] { tl->step(1, 0); }, true);
     lastBtn = mk("tmFlipNextDrawing", "tl_nextdraw", "Next drawing (hold = keep going)", [tl] { tl->step(1, 1); },
                  true);
+    modeBtn = new IconButton(icon("play_loop"), "Play mode: loop / once / ping-pong", nullptr, QString(), false, B - 12);
+    modeBtn->setObjectName("tmFlipMode");
+    connect(modeBtn, &QToolButton::clicked, this, [tl] { tl->cycleMode(); });
+    row->addWidget(modeBtn);
     openBtn = new IconButton(icon("chevu"), "Open the timeline", nullptr, QString(), false, B - 12);
     openBtn->setObjectName("tmFlipOpen");
     connect(openBtn, &QToolButton::clicked, this, [tl] { tl->setState(TL_COLLAPSED); });
@@ -600,6 +612,16 @@ FlipBox::FlipBox(Timeline *tl, QWidget *parent)
     counter->hide();
     lay->addWidget(counter);
     syncBy();
+    syncMode();
+}
+
+void FlipBox::syncMode()
+{
+    const QString m = m_tl->playMode();
+    modeBtn->setIcon(icon("play_" + m));
+    modeBtn->setToolTip(m == "once" ? "Plays once and stops (tap: ping-pong)"
+                        : m == "pingpong" ? "Plays forward and back (tap: loop)"
+                                          : "Plays in a loop (tap: once)");
 }
 
 bool FlipBox::byKeys() const
@@ -745,6 +767,8 @@ Timeline::Timeline(Controller *ctrl, QWidget *parent)
     const qreal S = sizes().scale;
     state = setting("timeline_state", TL_COLLAPSED);
     if (state != TL_HIDDEN && state != TL_COLLAPSED && state != TL_EXPANDED) state = TL_COLLAPSED;
+    m_player.setTimerType(Qt::PreciseTimer);
+    connect(&m_player, &QTimer::timeout, this, [this] { playTick(); });
     flip = new FlipBox(this, parent);
     onionPanel = new OnionPanel(this, parent);
     auto *lay = new QVBoxLayout(this);
@@ -972,9 +996,70 @@ void Timeline::step(int direction, int byDrawing)
     go(qMax(0, cur + direction));
 }
 
+QString Timeline::playMode() const
+{
+    const QString m = setting("play_mode", "loop");
+    return (m == "once" || m == "pingpong") ? m : QStringLiteral("loop");
+}
+
+void Timeline::cycleMode()
+{
+    const QString m = playMode();
+    const QString next = m == "loop" ? "once" : m == "once" ? "pingpong" : "loop";
+    if (playing || m_player.isActive()) stopPlay();
+    setSetting("play_mode", next);
+    flip->syncMode();
+    c->flash(next == "once" ? "Play: once" : next == "pingpong" ? "Play: forward and back" : "Play: loop");
+}
+
+void Timeline::stopPlay()
+{
+    m_once = false;
+    if (m_player.isActive()) {
+        m_player.stop();
+        m_playT = -100;
+        showFrame();
+        return;
+    }
+    if (playing) act("toggle_playback");
+}
+
 void Timeline::play()
 {
+    if (m_player.isActive() || playing) {
+        stopPlay();
+        return;
+    }
+    KisImageSP image = c->image();
+    if (!image) return;
+    const QString m = playMode();
+    if (m == "pingpong") {
+        m_dir = 1;
+        m_player.setInterval(qMax(10, 1000 / qMax(1, Tm::fps(image))));
+        m_player.start();
+        return;
+    }
+    m_once = m == "once";
+    m_onceLast = -1;
+    if (m_once && curTime(image) >= clipEnd(image)) go(clipStart(image));   // once from the end: start over
     act("toggle_playback");
+}
+
+void Timeline::playTick()
+{
+    KisImageSP image = c->image();
+    if (!image) {
+        m_player.stop();
+        return;
+    }
+    const int a = clipStart(image), b = qMax(clipEnd(image), a);
+    int f = curTime(image) + m_dir;
+    if (f > b || f < a) {
+        m_dir = -m_dir;
+        f = qBound(a, curTime(image) + m_dir, b);
+    }
+    m_playT = nowS();       // showFrame treats this as playing (pause icon, onion off while playing)
+    go(f);
 }
 
 void Timeline::go(int frame)
@@ -995,6 +1080,9 @@ void Timeline::addMenu()
     m->setAttribute(Qt::WA_DeleteOnClose);
     m->addAction(icon("tl_add"), "Empty drawing", this, [] { act("add_blank_frame"); });
     m->addAction(icon("tl_dup"), "Copy of this drawing", this, [] { act("add_duplicate_frame"); });
+    if (m_clipNode && m_clipTime >= 0) {
+        m->addAction(icon("paste"), "Paste the copied drawing here", this, [this] { pasteDrawing(-1); });
+    }
     m->exec(addKey->mapToGlobal(QPoint(0, -10)));
 }
 
@@ -1009,12 +1097,50 @@ void Timeline::keyMenu(int frame, const QPoint &gpos)
     m->addAction(icon("tl_dup"), "Copy of the drawing", this, [] { act("add_duplicate_frame"); });
     m->addAction(icon("holdplus"), "Hold one frame longer", this, [] { act("insert_hold_frame"); });
     m->addAction(icon("holdminus"), "Remove one hold frame", this, [] { act("remove_hold_frame"); });
+    m->addAction(icon("copy"), "Copy this drawing", this, [this, frame] { copyDrawing(frame); });
+    if (m_clipNode && m_clipTime >= 0) {
+        m->addAction(icon("paste"), "Paste the copied drawing here (replaces)", this,
+                     [this, frame] { pasteDrawing(frame); });
+    }
     m->addAction(icon("tl_clear"), "Clear the drawing", this, [this, frame] { clearFrame(frame); });
     m->addAction(icon("tl_del"), "Delete the keyframe", this, [this, frame] { deleteKeys({frame}); });
     m->addSeparator();
     m->addAction("Select all keyframes", this, &Timeline::selectAll);
     if (!strip->selected.isEmpty()) m->addAction("Select none", this, &Timeline::selectNone);
     m->exec(gpos);
+}
+
+void Timeline::copyDrawing(int frame)
+{
+    // the drawing on screen at that frame: its keyframe (a held frame shows the key before it)
+    KisNodeSP node = c->activeNode();
+    if (!node) return;
+    int key = -1;
+    for (int t : keyTimes(node))
+        if (t <= frame) key = t;
+    if (key < 0) {
+        c->flash("There is no drawing at this frame");
+        return;
+    }
+    m_clipNode = node;
+    m_clipTime = key;
+    c->flash("Drawing copied: long press a frame (or +) to paste it");
+}
+
+void Timeline::pasteDrawing(int frame)
+{
+    KisImageSP image = c->image();
+    KisNodeSP node = c->activeNode();
+    KisNodeSP from = m_clipNode.toStrongRef();
+    if (!image || !node || !from) {
+        c->flash("Nothing was copied");
+        return;
+    }
+    const int at = frame < 0 ? curTime(image) : frame;
+    if (Tl::pasteKey(image, from, m_clipTime, node, at)) {
+        if (c->onion) c->onion->changed();
+        sync();
+    }
 }
 
 void Timeline::selectAll()
@@ -1209,10 +1335,19 @@ void Timeline::showFrame()
             if (m_autoMoves.size() >= 2) m_playT = now;
         }
     }
+    if (m_once && playing && m_prevCurSet && !m_player.isActive()) {
+        const int endF = clipEnd(image);
+        if (cur >= endF || (m_onceLast >= 0 && cur < m_onceLast)) {     // the end (or wrapped past it)
+            m_once = false;
+            act("toggle_playback");
+            QTimer::singleShot(60, this, [this, endF] { go(endF); });
+        }
+        m_onceLast = cur;
+    }
     m_expect = -1;
     m_prevCur = cur;
     m_prevCurSet = true;
-    const bool isPlaying = now - m_playT < 0.45;
+    const bool isPlaying = now - m_playT < 0.45 || m_player.isActive();
     if (isPlaying != playing) {
         playing = isPlaying;
         if (c->onion) c->onion->setPlaying(playing);

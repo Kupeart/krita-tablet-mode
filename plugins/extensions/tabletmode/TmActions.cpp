@@ -4,6 +4,7 @@
 #include "TmActions.h"
 #include "TmController.h"
 #include "TmDocks.h"
+#include "TmGestures.h"
 #include "TmIcons.h"
 #include "TmKapi.h"
 #include "TmLayers.h"
@@ -69,6 +70,14 @@ ActionsPanel::ActionsPanel(Controller *ctrl, QWidget *parent)
         head->addWidget(b);
         m_tabBtns[key] = b;
     }
+    // "?": what every gesture and hold does (user 12-27, F10)
+    IconButton *hb = new IconButton(icon("help"), "Help: gestures and shortcuts", nullptr, QString(), true,
+                                    qMax(34, sizes().btn - 6));
+    hb->setObjectName("tmActionsHelp");
+    connect(hb, &QToolButton::clicked, this, [this] { showTab(tab == "help" ? QStringLiteral("file") : QStringLiteral("help")); });
+    head->addStretch(1);
+    head->addWidget(hb);
+    m_helpBtn = hb;
     outer->addLayout(head);
     m_area = new QScrollArea();
     m_area->setWidgetResizable(true);
@@ -119,8 +128,9 @@ int ActionsPanel::wantH() const
 void ActionsPanel::showTab(const QString &key)
 {
     tab = key;
-    setSetting("actions_tab", key);
+    if (key != "help") setSetting("actions_tab", key);
     for (auto it = m_tabBtns.begin(); it != m_tabBtns.end(); ++it) it.value()->setChecked(it.key() == key);
+    if (m_helpBtn) m_helpBtn->setChecked(key == "help");
     m_live.clear();
     QWidget *body = new QWidget();
     body->setStyleSheet("background: transparent;");
@@ -132,6 +142,7 @@ void ActionsPanel::showTab(const QString &key)
     else if (key == "image") tabImage();
     else if (key == "view") tabView();
     else if (key == "anim") tabAnim();
+    else if (key == "help") tabHelp();
     else tabSettings();
     m_lay->addStretch(1);
     QWidget *old = m_area->takeWidget();
@@ -288,8 +299,11 @@ void ActionsPanel::tabFile()
     krita("file_export_file", QString::fromUtf8("Export…"));
     krita("import_layer_from_file", QString::fromUtf8("Import an image as a layer…"));
     action(actionIcon("file_close"), "Close the picture", [this] { c->closePicture(); }, c->view() != nullptr);
+    // time-lapse (user 12-27, F9): record on / off right here, export, and the full recorder
+    if (has("recorder_record_toggle")) kritaSwitch("recorder_record_toggle", "Record a time-lapse", "timelapse");
+    if (has("recorder_export")) krita("recorder_export", QString::fromUtf8("Export the time-lapse…"), "export");
     if (c->findDock("RecorderDocker")) {
-        action(icon("timelapse"), "Time-lapse recorder", [this] {
+        action(icon("timelapse"), QString::fromUtf8("Time-lapse recorder settings…"), [this] {
             if (c->docksMgr) c->docksMgr->open("RecorderDocker");
         });
     }
@@ -302,6 +316,46 @@ void ActionsPanel::tabFile()
         QTimer::singleShot(0, cp, [cp] { if (cp) cp->requestExit(); });
     });
     exit->setObjectName("tmActExit");
+}
+
+void ActionsPanel::tabHelp()
+{
+    auto text = [this](const QString &what, const QString &how) {
+        QLabel *l = new QLabel(QString("<b>%1</b> &nbsp;%2").arg(what.toHtmlEscaped(), how.toHtmlEscaped()));
+        l->setWordWrap(true);
+        l->setTextFormat(Qt::RichText);
+        l->setContentsMargins(8, 2, 4, 2);
+        m_lay->addWidget(l);
+    };
+    heading("Canvas (fingers)");
+    for (int i = 0; i < GESTURE_COUNT; ++i) {
+        const QString act = gestureActionFor(GESTURES[i].key);
+        QString label = "Nothing";
+        for (int j = 0; j < GESTURE_ACTION_COUNT; ++j)
+            if (act == GESTURE_ACTIONS[j].key) label = GESTURE_ACTIONS[j].label;
+        text(GESTURES[i].label, QString::fromUtf8("→ %1").arg(label));
+    }
+    text("Two fingers", "move, zoom and turn the canvas");
+    text("", "(change these in Settings → Gestures)");
+    heading("Selection");
+    text("Select button", "tap = the last selection tool · hold = all of them · double tap = deselect");
+    text("Lasso", "lift the pen and the shape closes by itself · tap outside = deselect");
+    text("Drag inside a selection", "moves what is selected (lasso, rectangle, ellipse)");
+    text("Magic wand", "its bar below: by area, by colour, or paint the selection with a brush");
+    text("Colour into a selection", "drag the colour dot into it = fill it · Clear = empties only the selection");
+    heading("Layers");
+    text("Thumbnail", "tap = the layer's card · double tap or hold = select its drawing");
+    text("Name", "double tap = rename");
+    text("Eye", "tap = show / hide · hold = only this layer · drag sideways = opacity");
+    text("Swipe a row", "right = mark it (for several layers) · left = quick actions");
+    heading("Timeline");
+    text("Flip wheel", "drag along it: one step per notch, faster when the hand is fast");
+    text("Play mode", "the button next to play: loop, once, forward and back");
+    text("Keyframe menu", "copy this drawing · paste it on another frame (replaces what is there)");
+    heading("Colour");
+    text("Colour dot", "tap = wheel · hold = the previous colour · drag to the canvas = fill");
+    heading("Gallery");
+    text("Picture", "hold = mark it (then delete, duplicate) · drag onto another = stack them");
 }
 
 void ActionsPanel::fillRecent(QMenu *m)

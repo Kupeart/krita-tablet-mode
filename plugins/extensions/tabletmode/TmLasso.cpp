@@ -15,6 +15,18 @@
 #include <QTabletEvent>
 #include <QWindow>
 
+#include <KisView.h>
+#include <KoColor.h>
+#include <kis_canvas2.h>
+#include <kis_painter.h>
+#include <kis_pixel_selection.h>
+#include <kis_selection_tool_helper.h>
+#include <kis_selection.h>
+#include <kis_image.h>
+#include "TmKapi.h"
+#include <kundo2magicstring.h>
+#include <klocalizedstring.h>
+
 #include <cmath>
 
 namespace Tm {
@@ -23,7 +35,6 @@ namespace {
 const QString TOOL = QStringLiteral("KisToolSelectOutline");
 const qreal DRAG_PX = 14;       // further than this is a drag, not a tap
 const qreal CLOSE_PX = 26;      // a tap this near the first point closes the shape
-const qreal STEP_PX = 5.0;      // how densely the path is handed to Krita
 }
 
 LassoOutline::LassoOutline(Lasso *lasso, QWidget *parent)
@@ -91,7 +102,7 @@ QList<QPointF> Lasso::widgetPoints(const QList<QPointF> &pts) const
 
 bool Lasso::handle(QObject *obj, QEvent *ev)
 {
-    if (replaying || !settingBool("lasso_taps", true)) return false;
+    if (!settingBool("lasso_taps", true)) return false;
     const QEvent::Type t = ev->type();
     Qt::MouseButton button = Qt::NoButton;
     Qt::KeyboardModifiers mods = Qt::NoModifier;
@@ -118,6 +129,11 @@ bool Lasso::handle(QObject *obj, QEvent *ev)
             return false;
         }
         if (canvas != cv) cancel();
+        // a pen landing often bounces: a tap right before this press is part of the same stroke
+        if (m_tapStarted && points.size() == 1 && m_lastTap.isValid() && m_lastTap.elapsed() < 350) {
+            points.clear();
+        }
+        m_tapStarted = false;
         canvas = cv;
         m_down = pos;
         m_hasDown = true;
@@ -153,6 +169,13 @@ void Lasso::release(const QPointF &pos)
             return;
         }
     } else {
+        if (points.isEmpty() && c->selAssist && c->selAssist->hasSelection()
+            && !c->selAssist->insideSelection(canvas, down)) {
+            c->deselectWithUndo();          // a tap outside the selection, no shape started: deselect
+            showOutline();
+            c->lassoChanged();
+            return;
+        }
         if (points.size() >= 3) {
             const QList<QPointF> w = widgetPoints(points.mid(0, 1));
             if (!w.isEmpty() && std::hypot(pos.x() - w.first().x(), pos.y() - w.first().y()) <= CLOSE_PX) {
@@ -160,7 +183,9 @@ void Lasso::release(const QPointF &pos)
                 return;
             }
         }
+        m_tapStarted = points.isEmpty();
         points += imagePoints({down});
+        m_lastTap.start();
     }
     showOutline();
     c->lassoChanged();
@@ -176,7 +201,23 @@ void Lasso::cancel()
     if (had) c->lassoChanged();
 }
 
-void Lasso::close()
+void Lasso::closeBeforeToolChange()
+{
+    if (points.size() >= 3 && c->currentTool() == TOOL) {
+        close(true);
+    } else if (points.size() >= 3) {
+        const QList<QPointF> pts = points;
+        points.clear();
+        stroke.clear();
+        hideOutline();
+        selectDirect(pts);
+        c->lassoChanged();
+    } else {
+        cancel();
+    }
+}
+
+void Lasso::close(bool now)
 {
     const QList<QPointF> pts = points;
     points.clear();
@@ -187,68 +228,37 @@ void Lasso::close()
         c->lassoChanged();
         return;
     }
-    QTimer::singleShot(0, this, [this, cv, pts] { replay(cv, pts); });
+    // 12-27: the selection is made here, not by replaying the shape into Krita's lasso as mouse events:
+    // right after a pen lift Krita can still be eating mouse events, and then the shape was simply lost
+    auto apply = [this, pts] {
+        selectDirect(pts);
+        c->canvasReleased();
+        c->lassoChanged();
+    };
+    if (now) apply();
+    else QTimer::singleShot(0, this, apply);
 }
 
-void Lasso::replay(QPointer<QWidget> cv, const QList<QPointF> &pts)
+void Lasso::selectDirect(const QList<QPointF> &pts)
 {
-    if (!cv) return;
-    const QList<QPointF> path0 = widgetPoints(pts);
-    if (path0.size() < 3) return;
-    QList<QPointF> dense{path0.first()};
-    for (int k = 1; k < path0.size(); ++k) {
-        const QPointF a = dense.last(), p = path0[k];
-        const qreal d = std::hypot(p.x() - a.x(), p.y() - a.y());
-        const int n = int(d / STEP_PX);
-        for (int i = 1; i <= n; ++i) {
-            dense << QPointF(a.x() + (p.x() - a.x()) * i / (n + 1), a.y() + (p.y() - a.y()) * i / (n + 1));
-        }
-        dense << p;
-    }
-    // Krita ignores events a plugin sends straight to the canvas. Sent through the window, Qt hands them on
-    // as if they came from the system, and Krita takes them. They go to whatever is under the press, so the
-    // closed shape is started at a point where nothing covers the canvas.
-    QWidget *top = cv->window();
-    QWindow *window = top->windowHandle();
-    const QPoint origin = cv->mapTo(top, QPoint(0, 0));
-    QList<QPointF> ring = dense;
-    if (std::hypot(dense.last().x() - dense.first().x(), dense.last().y() - dense.first().y()) >= 1) ring << dense.first();
-    int start = -1;
-    for (int i = 0; i < ring.size(); ++i) {
-        if (cv->rect().contains(ring[i].toPoint()) && top->childAt(origin + ring[i].toPoint()) == cv) {
-            start = i;
-            break;
-        }
-    }
-    if (!window || start < 0) {
-        c->flash("Bring the shape into view and try again");
-        points = pts;
-        showOutline();
-        c->lassoChanged();
-        return;
-    }
-    QList<QPointF> path = ring.mid(start) + ring.mid(1, start);
-    const QPointF gOrigin = QPointF(cv->mapToGlobal(QPoint(0, 0)));
-    auto send = [&](QEvent::Type kind, const QPointF &p, Qt::MouseButton b, Qt::MouseButtons bs) {
-        const QPointF at = QPointF(origin) + p;
-        QMouseEvent me(kind, at, at, gOrigin + p, b, bs, Qt::NoModifier);
-        QApplication::sendEvent(window, &me);
-    };
-    // with the pen near the screen Krita throws mouse events away, so tell it the pen has left
-    QTabletEvent leave(QEvent::TabletLeaveProximity, QPointF(), QPointF(), QTabletEvent::Stylus, QTabletEvent::Pen,
-                       0.0, 0, 0, 0.0, 0.0, 0, Qt::NoModifier, 0, Qt::NoButton, Qt::NoButton);
-    QApplication::sendEvent(qApp, &leave);
-    // after a tap on one of the buttons Krita thinks the pointer is away from the canvas
-    const QPointF inside = path.first();
-    QEnterEvent enter(inside, QPointF(origin) + inside, gOrigin + inside);
-    QApplication::sendEvent(cv, &enter);
-    replaying = true;
-    send(QEvent::MouseButtonPress, path.first(), Qt::LeftButton, Qt::LeftButton);
-    for (int i = 1; i < path.size(); ++i) send(QEvent::MouseMove, path[i], Qt::NoButton, Qt::LeftButton);
-    send(QEvent::MouseButtonRelease, path.last(), Qt::LeftButton, Qt::NoButton);
-    replaying = false;
-    c->canvasReleased();
-    c->lassoChanged();
+    // the same as Krita's lasso does when a shape ends, for when that tool is no longer active
+    KisView *v = c->view();
+    KisCanvas2 *cv = v ? qobject_cast<KisCanvas2 *>(v->canvasBase()) : nullptr;
+    if (!cv || pts.size() < 3) return;
+    KisPixelSelectionSP tmp = new KisPixelSelection();
+    KisPainter painter(tmp);
+    painter.setPaintColor(KoColor(Qt::black, tmp->colorSpace()));
+    painter.setFillStyle(KisPainter::FillStyleForegroundColor);
+    painter.setStrokeStyle(KisPainter::StrokeStyleNone);
+    painter.setAntiAliasPolygonFill(true);
+    painter.paintPolygon(QVector<QPointF>(pts.begin(), pts.end()));
+    const QString mode = setting(QStringLiteral("sel_mode"), QStringLiteral("selection_tool_mode_replace"));
+    SelectionAction action = SELECTION_REPLACE;
+    if (mode.endsWith(QLatin1String("_add"))) action = SELECTION_ADD;
+    else if (mode.endsWith(QLatin1String("_subtract"))) action = SELECTION_SUBTRACT;
+    else if (mode.endsWith(QLatin1String("_intersect"))) action = SELECTION_INTERSECT;
+    KisSelectionToolHelper helper(cv, kundo2_i18n("Select by Outline"));
+    helper.selectPixelSelection(tmp, action);
 }
 
 void Lasso::showOutline()
@@ -272,8 +282,11 @@ void Lasso::hideOutline()
 
 void Lasso::followTick()
 {
-    if (!c->active || c->currentTool() != TOOL) {
+    if (!c->active) {
         cancel();
+    } else if (c->currentTool() != TOOL) {
+        if (points.size() >= 3) closeBeforeToolChange();     // changed some other way: still keep the shape
+        else cancel();
     } else if (m_overlay) {
         m_overlay->update();
     }
@@ -290,6 +303,97 @@ void Lasso::drop()
         m_overlay->deleteLater();
         m_overlay = nullptr;
     }
+}
+
+// ====================================================================== select assist
+namespace {
+const char *MOVE_TOOL = "KritaTransform/KisToolMove";
+bool dragMovesContent(const QString &tool)
+{
+    // tools whose taps place corners (polygon, Bezier, magnetic) and the wand keep Krita's own behaviour
+    return tool == QLatin1String("KisToolSelectOutline") || tool == QLatin1String("KisToolSelectRectangular")
+        || tool == QLatin1String("KisToolSelectElliptical");
+}
+bool tapDeselects(const QString &tool)
+{
+    return tool == QLatin1String("KisToolSelectRectangular") || tool == QLatin1String("KisToolSelectElliptical");
+}
+}
+
+SelectAssist::SelectAssist(Controller *ctrl)
+    : QObject(ctrl)
+    , c(ctrl)
+{
+}
+
+bool SelectAssist::hasSelection() const
+{
+    KisImageSP image = c->image();
+    KisSelectionSP sel = image ? image->globalSelection() : KisSelectionSP();
+    return sel && !sel->selectedExactRect().isEmpty();
+}
+
+bool SelectAssist::insideSelection(QObject *canvas, const QPointF &widgetPos) const
+{
+    Q_UNUSED(canvas);
+    KisImageSP image = c->image();
+    KisSelectionSP sel = image ? image->globalSelection() : KisSelectionSP();
+    if (!sel || !c->lasso) return false;
+    const QList<QPointF> p = c->lasso->imagePoints({widgetPos});
+    if (p.isEmpty()) return false;
+    const QPoint ip = p.first().toPoint();
+    return sel->selectedExactRect().contains(ip) && sel->selected(ip.x(), ip.y()) > 127;
+}
+
+bool SelectAssist::handle(QObject *obj, QEvent *ev)
+{
+    const QEvent::Type t = ev->type();
+    const bool press = t == QEvent::TabletPress || t == QEvent::MouseButtonPress;
+    const bool release = t == QEvent::TabletRelease || t == QEvent::MouseButtonRelease;
+    if (!press && !release) return false;
+    if (t == QEvent::MouseButtonPress || t == QEvent::MouseButtonRelease) {
+        if (static_cast<QMouseEvent *>(ev)->source() != Qt::MouseEventNotSynthesized) return false;
+    }
+    if (!settingBool(QStringLiteral("sel_assist"), true) || !c->active) return false;
+    const QPointF pos = t == QEvent::TabletPress || t == QEvent::TabletRelease
+        ? static_cast<QTabletEvent *>(ev)->posF() : static_cast<QMouseEvent *>(ev)->localPos();
+    const Qt::MouseButton b = t == QEvent::TabletPress || t == QEvent::TabletRelease
+        ? static_cast<QTabletEvent *>(ev)->button() : static_cast<QMouseEvent *>(ev)->button();
+    if (press) {
+        m_tapCandidate = false;
+        const QString tool = c->currentTool();
+        if (b != Qt::LeftButton || (c->lasso && c->lasso->pending())) return false;
+        if (dragMovesContent(tool) && hasSelection() && insideSelection(obj, pos)) {
+            // the Move tool takes this drag: Krita hands the press to the tool that is active now
+            m_backTo = tool;
+            m_moving = true;
+            act(QString::fromLatin1(MOVE_TOOL));
+            return false;
+        }
+        if (tapDeselects(tool) && hasSelection()) {
+            m_tapCandidate = true;
+            m_down = pos;
+            m_downT.start();
+        }
+        return false;
+    }
+    // release
+    if (m_moving) {
+        m_moving = false;
+        const QString back = m_backTo;
+        QTimer::singleShot(0, this, [this, back] {
+            if (c->active && c->currentTool() == QLatin1String(MOVE_TOOL)) act(back);
+        });
+        return false;
+    }
+    if (m_tapCandidate) {
+        m_tapCandidate = false;
+        const QPointF d = pos - m_down;
+        if (std::hypot(d.x(), d.y()) < 10 && m_downT.elapsed() < 350 && !insideSelection(obj, pos)) {
+            QTimer::singleShot(0, this, [this] { c->deselectWithUndo(); });
+        }
+    }
+    return false;
 }
 
 }

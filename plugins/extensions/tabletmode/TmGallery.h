@@ -67,16 +67,22 @@ Q_SIGNALS:
 
 protected:
     void paintEvent(QPaintEvent *e) override;
-    void mousePressEvent(QMouseEvent *e) override;
-    void mouseMoveEvent(QMouseEvent *e) override;
-    void mouseReleaseEvent(QMouseEvent *e) override;
+    bool event(QEvent *e) override;
 
 private:
     int slot(const QPoint &p) const;
     void aim(const QPoint &p);
     void drawThumb(QPainter &p, const QRectF &rect, const QString &path, qreal alpha = 1.0);
     void lift();
-    void autoscroll(QMouseEvent *e);
+    void autoscroll(const QPoint &pos);
+    enum Kind { Mouse, Pen, Finger };
+    void down(const QPoint &pos, const QPoint &gpos, Kind kind);
+    void move(const QPoint &pos, const QPoint &gpos);
+    void up(const QPoint &pos, const QPoint &gpos);
+    void cancel();
+    Kind m_kind = Mouse;
+    bool m_penDown = false;
+    bool m_fingerDown = false;
 
     Gallery *g;
     QScrollArea *m_area;

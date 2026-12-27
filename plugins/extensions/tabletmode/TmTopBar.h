@@ -81,12 +81,17 @@ private:
     void copyMenu(QMenu *target, QMenu *source);
     void fillAdjust(QMenu *m);
     void fillSelectionMenu(QMenu *m);
+    void fillSelectionGrid(class Popup *pop);
+    void selectClicked();
     void eraserClicked();
     void brushClicked();
 
     Controller *c;
     LongPress *m_brushHold;
     LongPress *m_eraserHold;
+    LongPress *m_selectHold;
+    QElapsedTimer m_selectTap;      ///< for the double tap (= deselect)
+    QString m_selIcon;
     bool m_erasing = false;
 };
 

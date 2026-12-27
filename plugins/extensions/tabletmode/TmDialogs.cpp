@@ -6,6 +6,8 @@
 #include "TmDialogs.h"
 
 #include <QAbstractButton>
+#include <QPointer>
+#include <QTimer>
 #include <QAbstractItemView>
 #include <QAbstractScrollArea>
 #include <QAbstractSpinBox>
@@ -572,6 +574,15 @@ bool DialogSkin::handle(QObject *obj, QEvent *ev)
         if (isWidget(obj)) polished(static_cast<QWidget *>(obj));
         break;
     case QEvent::Show:
+        // Krita's old round pop-up palette (a finger tap or right click on the canvas): Tablet Mode has its own
+        // wheel, so the old one is closed before it is ever drawn
+        if (isWidget(obj) && obj->inherits("KisPopupPalette")) {
+            QPointer<QWidget> pal = static_cast<QWidget *>(obj);
+            QTimer::singleShot(0, pal, [pal] {
+                if (pal) pal->hide();
+            });
+            break;
+        }
         if (isWidget(obj) && static_cast<QWidget *>(obj)->isWindow()) {
             auto *w = static_cast<QWidget *>(obj);
             if (qobject_cast<QMenu *>(w)) {

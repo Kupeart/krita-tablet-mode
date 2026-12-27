@@ -8,7 +8,7 @@ import traceback
 from tm_stage1 import (QApplication, QDockWidget, QEvent, QScrollArea, QTest, QWidget, Qt, RESULTS, W, H, Krita,
                        bridge, by_class, check, layout_snapshot, painted, wait)
 from PyQt5.QtCore import QPoint, QTimer
-from PyQt5.QtWidgets import QAbstractSpinBox, QDialog, QLineEdit, QSpinBox, QDoubleSpinBox, QToolButton
+from PyQt5.QtWidgets import QAbstractSpinBox, QDialog, QLabel, QLineEdit, QSpinBox, QDoubleSpinBox, QToolButton
 
 GALLERY = "/tmp/tm-test-gallery"
 
@@ -543,6 +543,74 @@ def __main__(args):
         n1, _ = painted(doc, layer)
         check("pen paints with all panels built", n1 > n0, "%d -> %d" % (n0, n1))
     section("pen", pen)
+
+    # ---------------------------------------------------------------- 12-27 round: selection, help, play mode
+    def round1227():
+        canvas = next((w for w in q.findChildren(QWidget)
+                       if w.metaObject().className() == "KisOpenGLCanvas2" and w.isVisible()), None)
+        view = k.activeWindow().activeView()
+        # 6: a finger tap on the canvas must not open Krita's old pop-up palette
+        bridge("touchTap", canvas.metaObject().className(), canvas.width() // 2, canvas.height() // 2)
+        wait(700)
+        pops = [w for w in QApplication.allWidgets() if w.inherits("KisPopupPalette") and w.isVisible()]
+        check("a finger tap does not open the old pop-up palette", not pops)
+        # 3: a tap on the selection button only picks a selection tool
+        k.writeSetting("tablet_mode", "sel_last", "KisToolSelectOutline")
+        tap("tmSelectBtn")
+        wait(700)
+        check("selection button tap picks a tool and opens no list", named(host, "tmPopup") is None
+              and k.action("KisToolSelectOutline") is not None)
+        # 5: a lasso that is not finished closes by itself
+        doc.setSelection(None)
+        wait(200)
+        # three sides of a box, the pen lifted far from where it started
+        bridge("penPath", canvas.metaObject().className(), "0.3,0.3;0.6,0.3;0.6,0.6;0.35,0.6", 0.7, 12)
+        wait(1500)
+        sel = doc.selection()
+        check("an unfinished lasso closes into a selection", sel is not None and sel.width() > 5,
+              "none" if sel is None else str((sel.x(), sel.y(), sel.width(), sel.height())))
+        # 3: a quick double tap on the selection button deselects
+        if doc.selection() is None:
+            from krita import Selection
+            s2 = Selection()
+            s2.select(10, 10, 50, 50, 255)
+            doc.setSelection(s2)
+            wait(300)
+        tap("tmSelectBtn")
+        wait(180)
+        tap("tmSelectBtn")
+        wait(900)
+        check("double tap on the selection button deselects", doc.selection() is None)
+        k.action("KritaShape/KisToolBrush").trigger()
+        wait(400)
+        # F10: help page inside the Actions panel
+        if shown(host, "tmActions") is None:
+            tap("tmActionsBtn")
+            wait(600)
+        tap("tmActionsHelp")
+        wait(500)
+        panel = shown(host, "tmActions")
+        texts = [l.text() for l in panel.findChildren(QLabel) if l.isVisible()] if panel is not None else []
+        check("the ? button shows the gestures help", any("double tap = deselect" in t for t in texts), len(texts))
+        if shown(host, "tmActions") is not None:
+            tap("tmActionsBtn")
+            wait(400)
+        # F3: the play mode button cycles loop -> once -> ping-pong
+        if shown(host, "tmFlipMode") is not None:
+            k.writeSetting("tablet_mode", "play_mode", "loop")
+            tap("tmFlipMode")
+            wait(300)
+            m1 = k.readSetting("tablet_mode", "play_mode", "")
+            tap("tmFlipMode")
+            wait(300)
+            m2 = k.readSetting("tablet_mode", "play_mode", "")
+            tap("tmFlipMode")
+            wait(300)
+            check("play mode button: loop -> once -> ping-pong -> loop", (m1, m2) == ("once", "pingpong")
+                  and k.readSetting("tablet_mode", "play_mode", "") == "loop", str((m1, m2)))
+        # F5: the colour history is kept in the settings
+        check("colour history is saved", k.readSetting("tablet_mode", "recent_colors", "") != "")
+    section("12-27 round", round1227)
 
     # ---------------------------------------------------------------- new canvas: the old picture is saved and closed
     def newdoc():

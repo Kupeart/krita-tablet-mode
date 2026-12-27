@@ -74,6 +74,9 @@
     <file>icons/k_visible.svg</file>
     <file>icons/k_wraparound.svg</file>
     <file>icons/l_black_white.svg</file>
+    <file>icons/l_repeat.svg</file>
+    <file>icons/l_arrow-right-to-line.svg</file>
+    <file>icons/l_arrow-left-right.svg</file>
     <file>icons/l_brush.svg</file>
     <file>icons/l_chevron-down.svg</file>
     <file>icons/l_chevron-left.svg</file>

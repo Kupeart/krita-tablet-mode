@@ -18,6 +18,8 @@
 #include <QMainWindow>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QTabletEvent>
+#include <QTouchEvent>
 #include <QPainter>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -146,6 +148,7 @@ GalleryGrid::GalleryGrid(Gallery *gallery, QScrollArea *area)
     , m_area(area)
 {
     setObjectName("tmGalleryGrid");
+    setAttribute(Qt::WA_AcceptTouchEvents, true);
     const qreal S = sizes().scale;
     tileW = int(230 * S);
     tileH = int(tileW * 0.78);
@@ -321,20 +324,104 @@ void GalleryGrid::paintEvent(QPaintEvent *e)
 }
 
 // ------------------------------------------------------------ input
-void GalleryGrid::mousePressEvent(QMouseEvent *e)
+// The pen and the finger are read as tablet and touch events (12-27): on Android their mouse copies
+// came late or not at all, so holding a picture to mark it or dragging it onto another to stack them
+// did nothing on the tablet.
+bool GalleryGrid::event(QEvent *ev)
 {
+    const QEvent::Type t = ev->type();
+    if (t == QEvent::TabletPress || t == QEvent::TabletMove || t == QEvent::TabletRelease) {
+        QTabletEvent *te = static_cast<QTabletEvent *>(ev);
+        const QPoint pos = te->posF().toPoint();
+        const QPoint gp = te->globalPosF().toPoint();
+        if (t == QEvent::TabletPress) {
+            if (te->button() == Qt::LeftButton || (te->buttons() & Qt::LeftButton) || te->pressure() > 0) {
+                m_penDown = true;
+                down(pos, gp, Pen);
+            }
+        } else if (t == QEvent::TabletMove) {
+            if (!m_penDown) {
+                ev->ignore();
+                return false;
+            }
+            move(pos, gp);
+        } else if (m_penDown) {
+            m_penDown = false;
+            up(pos, gp);
+        }
+        ev->accept();
+        return true;
+    }
+    if (t == QEvent::TouchBegin || t == QEvent::TouchUpdate || t == QEvent::TouchEnd || t == QEvent::TouchCancel) {
+        QTouchEvent *te = static_cast<QTouchEvent *>(ev);
+        const auto pts = te->touchPoints();
+        if (m_penDown || (t == QEvent::TouchBegin && penRecent())) {     // the pen's touch copy
+            ev->accept();
+            return true;
+        }
+        if (t == QEvent::TouchCancel || pts.size() >= 2) {
+            m_fingerDown = false;
+            cancel();
+        } else if (!pts.isEmpty()) {
+            const QPoint pos = pts.first().pos().toPoint();
+            const QPoint gp = pts.first().screenPos().toPoint();
+            if (t == QEvent::TouchBegin) {
+                m_fingerDown = true;
+                down(pos, gp, Finger);
+            } else if (t == QEvent::TouchUpdate) {
+                if (m_fingerDown) move(pos, gp);
+            } else if (m_fingerDown) {
+                m_fingerDown = false;
+                up(pos, gp);
+            }
+        }
+        ev->accept();
+        return true;
+    }
+    if (t == QEvent::MouseButtonPress || t == QEvent::MouseMove || t == QEvent::MouseButtonRelease
+        || t == QEvent::MouseButtonDblClick) {
+        QMouseEvent *me = static_cast<QMouseEvent *>(ev);
+        // copies of the pen or the finger: those are already handled above
+        if (m_penDown || m_fingerDown || me->source() != Qt::MouseEventNotSynthesized || penRecent()) {
+            ev->accept();
+            return true;
+        }
+        if (t == QEvent::MouseButtonPress && me->button() == Qt::LeftButton) down(me->pos(), me->globalPos(), Mouse);
+        else if (t == QEvent::MouseMove && (me->buttons() & Qt::LeftButton)) move(me->pos(), me->globalPos());
+        else if (t == QEvent::MouseButtonRelease && me->button() == Qt::LeftButton) up(me->pos(), me->globalPos());
+        ev->accept();
+        return true;
+    }
+    return QWidget::event(ev);
+}
+
+void GalleryGrid::down(const QPoint &pos, const QPoint &gpos, Kind kind)
+{
+    m_kind = kind;
     m_down = true;
-    m_press = e->pos();
-    m_gpress = e->globalPos();
+    m_press = pos;
+    m_gpress = gpos;
     m_scroll0 = m_area->verticalScrollBar()->value();
     m_scrolling = false;
-    m_idx = indexAt(e->pos());
-    if (m_idx >= 0) m_hold.start(HOLD_MS);
+    m_lifted = m_target = m_insert = -1;
+    m_liftPosSet = false;
+    m_idx = indexAt(pos);
+    if (m_idx >= 0) m_hold.start(kind == Finger ? 450 : HOLD_MS);
+}
+
+void GalleryGrid::cancel()
+{
+    m_hold.stop();
+    m_down = false;
+    m_scrolling = false;
+    m_lifted = m_target = m_insert = -1;
+    m_liftPosSet = false;
+    update();
 }
 
 void GalleryGrid::lift()
 {
-    if (!m_down || m_idx < 0) return;
+    if (!m_down || m_idx < 0 || m_scrolling) return;
     m_lifted = m_idx;
     m_liftPos = m_press;
     m_liftPosSet = true;
@@ -342,43 +429,44 @@ void GalleryGrid::lift()
     update();
 }
 
-void GalleryGrid::mouseMoveEvent(QMouseEvent *e)
+void GalleryGrid::move(const QPoint &pos, const QPoint &gpos)
 {
     if (!m_down) return;
     if (m_lifted >= 0) {
-        m_liftPos = e->pos();
+        m_liftPos = pos;
         m_liftPosSet = true;
-        aim(e->pos());
-        autoscroll(e);
+        aim(pos);
+        autoscroll(pos);
         update();
         return;
     }
-    const QPoint d = e->globalPos() - m_gpress;
-    if (m_idx >= 0 && !m_scrolling && e->source() == Qt::MouseEventNotSynthesized && (e->buttons() & Qt::LeftButton) &&
-        d.manhattanLength() > 8) {
+    const QPoint d = gpos - m_gpress;
+    if (m_idx >= 0 && !m_scrolling && m_kind == Mouse && d.manhattanLength() > 8) {
         m_hold.stop();                    // a real mouse drags the tile at once (a finger or pen scrolls)
         lift();
-        aim(e->pos());
-        m_liftPos = e->pos();
+        aim(pos);
+        m_liftPos = pos;
         return;
     }
-    if (m_scrolling || std::abs(d.y()) > 10 || std::abs(d.x()) > 10) {
+    // a pen shakes a little while it is held: only a clear move scrolls (and stops the hold)
+    const int slop = m_kind == Mouse ? 10 : 16;
+    if (m_scrolling || std::abs(d.y()) > slop || std::abs(d.x()) > slop) {
         m_hold.stop();
         m_scrolling = true;
         m_area->verticalScrollBar()->setValue(m_scroll0 - d.y());
     }
 }
 
-void GalleryGrid::autoscroll(QMouseEvent *e)
+void GalleryGrid::autoscroll(const QPoint &pos)
 {
     QWidget *vp = m_area->viewport();
-    const int y = mapTo(vp, e->pos()).y();
+    const int y = mapTo(vp, pos).y();
     QScrollBar *bar = m_area->verticalScrollBar();
     if (y > vp->height() - 30) bar->setValue(bar->value() + 12);
     else if (y < 30) bar->setValue(bar->value() - 12);
 }
 
-void GalleryGrid::mouseReleaseEvent(QMouseEvent *e)
+void GalleryGrid::up(const QPoint &pos, const QPoint &gpos)
 {
     m_hold.stop();
     if (!m_down) return;
@@ -390,14 +478,14 @@ void GalleryGrid::mouseReleaseEvent(QMouseEvent *e)
     update();
     if (lifted >= 0 && lifted < items.size()) {
         const GalleryItem item = items[lifted];
-        const int vpY = mapTo(m_area->viewport(), e->pos()).y();
-        if (!moved) Q_EMIT held(item, e->globalPos());
+        const int vpY = mapTo(m_area->viewport(), pos).y();
+        if (!moved) Q_EMIT held(item, gpos);
         else if (target >= 0) Q_EMIT dropped(item, items[target]);
         else if (vpY < 0 && g->stackOpen >= 0) Q_EMIT droppedOut(item);
         else if (ins >= 0) Q_EMIT this->moved(item, ins);
         return;
     }
-    if (!m_scrolling && m_idx >= 0 && m_idx == indexAt(e->pos())) Q_EMIT opened(items[m_idx]);
+    if (!m_scrolling && m_idx >= 0 && m_idx == indexAt(pos)) Q_EMIT opened(items[m_idx]);
 }
 
 // ====================================================================== the gallery
