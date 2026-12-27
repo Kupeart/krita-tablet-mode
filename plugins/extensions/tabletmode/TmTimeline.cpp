@@ -21,6 +21,7 @@
 #include <cmath>
 
 #include <kis_image.h>
+#include <kis_selection.h>
 #include <kis_node.h>
 
 #include "TmController.h"
@@ -1197,8 +1198,9 @@ void Timeline::clearFrame(int frame)
     if (frame >= 0 && frame != curTime(image)) setCurTime(image, frame);
     KisNodeSP node = c->activeNode();
     if (!node || c->blocked(node)) return;
+    const bool inSel = bool(image->globalSelection());     // Krita's clear empties only the selection then
     act("clear");
-    c->flash("Drawing cleared", "Undo", [] { act("edit_undo"); });
+    c->flash(inSel ? "Cleared inside the selection" : "Drawing cleared", "Undo", [] { act("edit_undo"); });
 }
 
 void Timeline::moveKeys(const QList<int> &frames, int delta)

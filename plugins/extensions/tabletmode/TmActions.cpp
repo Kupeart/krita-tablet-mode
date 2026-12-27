@@ -111,6 +111,7 @@ void ActionsPanel::place(QWidget *)
     if (!host) return;
     int tabsW = 20 + 4 * (int(m_tabBtns.size()) - 1);
     for (TextButton *b : m_tabBtns) tabsW += b->minimumWidth();
+    if (m_helpBtn) tabsW += m_helpBtn->sizeHint().width() + 8;     // the "?" at the end of the row
     const int w = qMin(host->width() - 16, qMax(int(430 * qMax(sizes().scale, 0.85)), tabsW));
     const int y = c->top ? c->top->y() + c->top->height() + 6 : 8;
     const int h = qMax(260, qMin(host->height() - y - 12, wantH()));
