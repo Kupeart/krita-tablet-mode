@@ -403,6 +403,33 @@ def __main__(args):
         check("timeline shows the frames", strip is not None and strip.width() > 100)
         doc.setCurrentTime(0)
         wait(300)
+        # 12-28: the numbers can be dragged like in Blender; the green / red flags move the start / end
+        end0, start0 = doc.fullClipRangeEndTime(), doc.fullClipRangeStartTime()
+        endn = shown(host, "tmTlEnd")
+        if endn is not None:
+            bridge("mouseDrag", "tmTlEnd", endn.width() // 2, endn.height() // 2, endn.width() // 2 + 120,
+                   endn.height() // 2, 12)
+            wait(500)
+        check("dragging the end number makes the animation longer", doc.fullClipRangeEndTime() > end0,
+              str((end0, doc.fullClipRangeEndTime())))
+        startn = shown(host, "tmTlStart")
+        if startn is not None:
+            bridge("mouseDrag", "tmTlStart", startn.width() // 2, startn.height() // 2, startn.width() // 2 + 60,
+                   startn.height() // 2, 8)
+            wait(500)
+        check("dragging the start number moves the first frame", doc.fullClipRangeStartTime() > start0,
+              str((start0, doc.fullClipRangeStartTime())))
+        before = (doc.fullClipRangeStartTime(), doc.fullClipRangeEndTime())
+        tap("tmTlEnd")
+        wait(600)
+        pad = next((w for w in QApplication.allWidgets() if w.objectName() == "tmNumberPad" and w.isVisible()), None)
+        check("a tap on a number lets you type it (no drag)", (doc.fullClipRangeStartTime(),
+              doc.fullClipRangeEndTime()) == before, str(pad is not None))
+        if pad is not None:
+            pad.hide()
+        doc.setFullClipRangeStartTime(start0)
+        doc.setFullClipRangeEndTime(end0)
+        wait(300)
     section("animation", animation)
 
     # ---------------------------------------------------------------- eraser: own brush and size (12-22)
@@ -569,6 +596,10 @@ def __main__(args):
         sel = doc.selection()
         check("an unfinished lasso closes into a selection", sel is not None and sel.width() > 5,
               "none" if sel is None else str((sel.x(), sel.y(), sel.width(), sel.height())))
+        # 12-28: on the tablet the lasso selected the whole canvas: the shape must stay its own size
+        check("the lasso selects only the drawn shape, not the whole canvas",
+              sel is not None and 5 < sel.width() < doc.width() * 0.6 and 5 < sel.height() < doc.height() * 0.6,
+              "none" if sel is None else str((sel.x(), sel.y(), sel.width(), sel.height(), doc.width(), doc.height())))
         # 3: a quick double tap on the selection button deselects
         if doc.selection() is None:
             from krita import Selection
@@ -576,11 +607,29 @@ def __main__(args):
             s2.select(10, 10, 50, 50, 255)
             doc.setSelection(s2)
             wait(300)
+        # 12-28: from the brush, a double tap deselects AND goes back to the brush
+        k.action("KritaShape/KisToolBrush").trigger()
+        wait(500)
         tap("tmSelectBtn")
         wait(180)
         tap("tmSelectBtn")
         wait(900)
         check("double tap on the selection button deselects", doc.selection() is None)
+        sb, bb = shown(host, "tmSelectBtn"), shown(host, "tmBrushBtn")
+        check("the double tap goes back to the tool used before (the brush)",
+              sb is not None and bb is not None and not sb.isChecked() and bb.isChecked(),
+              str((sb.isChecked() if sb else None, bb.isChecked() if bb else None)))
+        # 12-28: holding the selection button lists the tools one under the other
+        bridge("mouseDrag", "tmSelectBtn", 10, 10, 10, 10, 45)
+        wait(500)
+        pop = named(host, "tmPopup")
+        btns = [b for b in pop.findChildren(QToolButton) if b.isVisible()] if pop is not None else []
+        xs = sorted(set(b.mapTo(pop, QPoint(0, 0)).x() for b in btns))
+        ys = sorted(set(b.mapTo(pop, QPoint(0, 0)).y() for b in btns))
+        check("the selection tools list is a column of icons", len(btns) >= 5 and len(xs) == 1 and len(ys) == len(btns),
+              str((len(btns), xs, ys[:3])))
+        if pop is not None:
+            pop.hide()
         k.action("KritaShape/KisToolBrush").trigger()
         wait(400)
         # F10: help page inside the Actions panel

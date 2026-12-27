@@ -23,6 +23,8 @@
 #include <kis_selection_tool_helper.h>
 #include <kis_selection.h>
 #include <kis_image.h>
+#include <kis_default_bounds.h>
+#include <QDebug>
 #include "TmKapi.h"
 #include <kundo2magicstring.h>
 #include <klocalizedstring.h>
@@ -125,6 +127,11 @@ bool Lasso::handle(QObject *obj, QEvent *ev)
     const bool press = t == QEvent::TabletPress || t == QEvent::MouseButtonPress || t == QEvent::MouseButtonDblClick;
     QWidget *cv = qobject_cast<QWidget *>(obj);
     if (press) {
+        if (c->currentTool() == TOOL && c->active) {
+            qWarning() << "TmLasso press:" << ev->type() << "button" << button << "mods" << mods << "pos" << pos
+                       << "on" << (obj ? obj->metaObject()->className() : "?") << "size" << (cv ? cv->size() : QSize())
+                       << "points so far" << points.size();
+        }
         if (button != Qt::LeftButton || mods != Qt::NoModifier || c->currentTool() != TOOL || !c->active || !cv) {
             return false;
         }
@@ -245,7 +252,10 @@ void Lasso::selectDirect(const QList<QPointF> &pts)
     KisView *v = c->view();
     KisCanvas2 *cv = v ? qobject_cast<KisCanvas2 *>(v->canvasBase()) : nullptr;
     if (!cv || pts.size() < 3) return;
-    KisPixelSelectionSP tmp = new KisPixelSelection();
+    KisImageSP image = c->image();
+    if (!image) return;
+    // the image's bounds, exactly like Krita's own lasso (a selection without them can grow to the whole canvas)
+    KisPixelSelectionSP tmp = new KisPixelSelection(new KisDefaultBounds(image));
     KisPainter painter(tmp);
     painter.setPaintColor(KoColor(Qt::black, tmp->colorSpace()));
     painter.setFillStyle(KisPainter::FillStyleForegroundColor);
@@ -257,6 +267,13 @@ void Lasso::selectDirect(const QList<QPointF> &pts)
     if (mode.endsWith(QLatin1String("_add"))) action = SELECTION_ADD;
     else if (mode.endsWith(QLatin1String("_subtract"))) action = SELECTION_SUBTRACT;
     else if (mode.endsWith(QLatin1String("_intersect"))) action = SELECTION_INTERSECT;
+    QPainterPath outline(pts.first());
+    for (int i = 1; i < pts.size(); ++i) outline.lineTo(pts[i]);
+    outline.closeSubpath();
+    tmp->setOutlineCache(outline);
+    // 12-28 diagnostics: on the tablet the lasso selected the whole canvas
+    qWarning() << "TmLasso select: points" << pts.size() << "box" << outline.boundingRect().toRect()
+               << "image" << image->bounds() << "got" << tmp->selectedExactRect() << "mode" << mode;
     KisSelectionToolHelper helper(cv, kundo2_i18n("Select by Outline"));
     helper.selectPixelSelection(tmp, action);
 }
@@ -365,6 +382,7 @@ bool SelectAssist::handle(QObject *obj, QEvent *ev)
         if (b != Qt::LeftButton || (c->lasso && c->lasso->pending())) return false;
         if (dragMovesContent(tool) && hasSelection() && insideSelection(obj, pos)) {
             // the Move tool takes this drag: Krita hands the press to the tool that is active now
+            qWarning() << "TmSelectAssist: drag inside the selection moves it" << tool << pos;
             m_backTo = tool;
             m_moving = true;
             act(QString::fromLatin1(MOVE_TOOL));

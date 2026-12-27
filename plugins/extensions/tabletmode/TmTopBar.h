@@ -91,6 +91,8 @@ private:
     LongPress *m_eraserHold;
     LongPress *m_selectHold;
     QElapsedTimer m_selectTap;      ///< for the double tap (= deselect)
+    QString m_prevTool;                 ///< the last tool that is not a selection tool
+    bool m_prevErasing = false;
     QString m_selIcon;
     bool m_erasing = false;
 };

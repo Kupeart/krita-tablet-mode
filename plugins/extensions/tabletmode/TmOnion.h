@@ -8,6 +8,7 @@
 #include <QHash>
 #include <QImage>
 #include <QPoint>
+#include <QThreadPool>
 #include <QTimer>
 #include <QTransform>
 #include <QWidget>
@@ -64,7 +65,9 @@ private:
         QImage img[4];          ///< full size, 1/2, 1/4, 1/8 (made when first needed)
         QPoint off;             ///< top left of the drawn part, in image pixels
         QRgb color = 0;
-        bool none = true;
+        bool none = true;       ///< nothing to draw (yet: pending = being made in the background)
+        bool pending = false;
+        quint64 serial = 0;
     };
     Ghost *ghost(KisNodeSP node, KisImageSP image, int t, const QColor &color);
     static const QImage &level(Ghost *g, int lv);
@@ -74,6 +77,7 @@ private:
     QWidget *canvasWidget() const;
     bool transform(QTransform *out) const;
     bool compose(KisImageSP image, KisNodeSP node, QWidget *cv);
+    void ghostMade(const QString &k, quint64 serial, const QVector<QImage> &levels);
 
     Controller *c;
     QHash<QString, Ghost> m_ghosts;     ///< "node id|frame"
@@ -94,6 +98,11 @@ private:
     QImage m_comp;
     QPoint m_compAt;
     QString m_compSig;
+    // 12-28: ghosts are tinted (and made smaller) in the background: on the tablet doing it on the main
+    // thread froze drawing and flipping for a moment each time
+    QThreadPool m_pool;
+    QTimer m_ready;                     ///< ghosts arrived: show them (several at once = one redraw)
+    quint64 m_serial = 0;
 };
 
 }

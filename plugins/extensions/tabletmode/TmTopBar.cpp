@@ -315,6 +315,10 @@ void TopBar::selectClicked()
     if (gap > 90 && gap < 380) {
         m_selectTap.invalidate();
         c->deselectWithUndo();
+        // and back to the tool used before (user 12-28): a double tap is "done selecting", it should not leave
+        // the selection tool on by accident
+        if (isSelectionTool(c->currentTool()) && !m_prevTool.isEmpty())
+            c->pickTool(m_prevErasing && m_prevTool == BRUSH ? QStringLiteral("tm:eraser") : m_prevTool);
     } else if (gap >= 380) {
         if (!isSelectionTool(c->currentTool())) c->pickTool(selectionTool());
     }
@@ -323,30 +327,27 @@ void TopBar::selectClicked()
 
 void TopBar::fillSelectionGrid(Popup *pop)
 {
-    // icons only (user 12-27). Similar colour, colour pick and painting a selection live in the wand's own bar.
-    const char *rows[2][4] = {{"KisToolSelectOutline", "KisToolSelectRectangular", "KisToolSelectElliptical",
-                               "KisToolSelectPolygonal"},
-                              {"KisToolSelectMagnetic", "KisToolSelectPath", "KisToolSelectContiguous", nullptr}};
-    const char *tips[2][4] = {{"Lasso", "Rectangle", "Ellipse", "Polygon"},
-                              {"Magnetic", QT_TRANSLATE_NOOP("", "Bezier"), "Magic wand (and its special selections)",
-                               nullptr}};
-    for (int r = 0; r < 2; ++r) {
-        QList<Popup::IconEntry> entries;
-        for (int i = 0; i < 4; ++i) {
-            if (!rows[r][i] || !has(rows[r][i])) continue;
-            const QString t = rows[r][i];
-            entries << Popup::IconEntry{actionIcon(t), tips[r][i], [this, t] {
-                                            if (c->popup) c->popup->hide();
-                                            c->pickTool(t);
-                                        },
-                                        [this, t] {
-                                            const QString cur = c->currentTool();
-                                            return cur == t
-                                                || (t == QLatin1String("KisToolSelectContiguous")
-                                                    && cur == QLatin1String("KisToolSelectSimilar"));
-                                        }};
-        }
-        pop->iconRow(entries, false);
+    // icons only (user 12-27), one under the other (user 12-28). Similar colour, colour pick and painting a
+    // selection live in the wand's own bar.
+    const struct { const char *tool, *tip; } tools[] = {
+        {"KisToolSelectOutline", "Lasso"}, {"KisToolSelectRectangular", "Rectangle"},
+        {"KisToolSelectElliptical", "Ellipse"}, {"KisToolSelectPolygonal", "Polygon"},
+        {"KisToolSelectMagnetic", "Magnetic"}, {"KisToolSelectPath", "Bezier"},
+        {"KisToolSelectContiguous", "Magic wand (and its special selections)"}};
+    for (const auto &e : tools) {
+        if (!has(e.tool)) continue;
+        const QString t = e.tool;
+        pop->iconRow({Popup::IconEntry{actionIcon(t), e.tip, [this, t] {
+                                           if (c->popup) c->popup->hide();
+                                           c->pickTool(t);
+                                       },
+                                       [this, t] {
+                                           const QString cur = c->currentTool();
+                                           return cur == t
+                                               || (t == QLatin1String("KisToolSelectContiguous")
+                                                   && cur == QLatin1String("KisToolSelectSimilar"));
+                                       }}},
+                     false);
     }
 }
 
@@ -391,6 +392,10 @@ void TopBar::syncTools(const QString &tool, bool eraser)
     if (eraserBtn->isChecked() != eraserOn) eraserBtn->setChecked(eraserOn);
     // the selection button wears the icon of the selection tool used last
     const bool selOn = isSelectionTool(tool);
+    if (!selOn && !tool.isEmpty()) {
+        m_prevTool = tool;              // where a double tap on the selection button goes back to
+        m_prevErasing = eraser;
+    }
     if (selOn && tool != setting(QStringLiteral("sel_last"))) setSetting(QStringLiteral("sel_last"), tool);
     const QString selIcon = selectionTool() == QLatin1String("KisToolSelectSimilar")
         ? QStringLiteral("KisToolSelectContiguous") : selectionTool();

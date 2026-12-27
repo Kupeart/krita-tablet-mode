@@ -473,6 +473,11 @@ void setClipEnd(KisImageSP image, int frame)
     if (image) image->animationInterface()->setDocumentRangeEndFrame(frame);
 }
 
+void setClipStart(KisImageSP image, int frame)
+{
+    if (image) image->animationInterface()->setDocumentRangeStartFrame(frame);
+}
+
 int fps(KisImageSP image)
 {
     return image ? image->animationInterface()->framerate() : 24;

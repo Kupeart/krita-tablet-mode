@@ -82,6 +82,7 @@ void setCurTime(KisImageSP image, int frame);         ///< Document.setCurrentTi
 int clipStart(KisImageSP image);
 int clipEnd(KisImageSP image);
 void setClipEnd(KisImageSP image, int frame);
+void setClipStart(KisImageSP image, int frame);
 int fps(KisImageSP image);
 void setFps(KisImageSP image, int value);
 bool hasKey(KisNodeSP node, int frame);               ///< a raster keyframe at this frame

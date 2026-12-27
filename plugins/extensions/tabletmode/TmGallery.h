@@ -4,10 +4,12 @@
 #ifndef TM_GALLERY_H
 #define TM_GALLERY_H
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
 #include <QPixmap>
 #include <QSet>
+#include <QThreadPool>
 #include <QTimer>
 #include <QWidget>
 
@@ -97,6 +99,8 @@ private:
     int m_target = -1;
     int m_insert = -1;
     QTimer m_hold;
+    QElapsedTimer m_pressT;     ///< 12-28: a hold is decided by how long it was down, not only by the timer
+    int holdMs() const;
 };
 
 class Gallery : public Panel
@@ -109,6 +113,8 @@ public:
     QStringList stackFiles(int i) const;
     QList<GalleryItem> itemList() const;
     QPixmap thumb(const QString &path);
+    /// File time, read from disk once per refresh (each read is slow on Android storage); 0 = no such file
+    qint64 mtime(const QString &path) const;
     void open();
     void refresh();
     void showStack(int i);
@@ -144,7 +150,7 @@ private:
     QString key(const GalleryItem &item) const;
     QStringList order() const;
     void moved(const GalleryItem &item, int place);
-    void loadSome();
+    void thumbLoaded(const QString &k, const QImage &img);
     QStringList paths(const GalleryItem &item) const;
     void select(const GalleryItem &item);
     int selStack() const;
@@ -162,8 +168,10 @@ private:
 
     QHash<QString, QPixmap> m_thumbs;       ///< "path|mtime"
     QSet<QString> m_noThumb;
-    QStringList m_queue;
-    QTimer m_loader;
+    QSet<QString> m_pending;               ///< thumbnails being made in the background
+    QThreadPool m_pool;
+    QTimer m_repaint;
+    mutable QHash<QString, qint64> m_mtimes;
 };
 
 }

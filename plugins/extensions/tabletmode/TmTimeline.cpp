@@ -41,6 +41,7 @@ const QString TL_EXPANDED = QStringLiteral("expanded");
 namespace {
 const qreal CELL_MIN = 7.0, CELL_MAX = 60.0;
 const int ROW_MIN = 26, ROW_MAX = 110;
+const QColor START_COLOR(70, 190, 100), END_COLOR(225, 70, 70);     // the start / end flags (user 12-28)
 const char *LABEL_COLORS[] = {"", "#2980b9", "#27ae60", "#f1c40f", "#e67e22", "#8b5a2b", "#c0392b", "#8e44ad",
                               "#7f8c8d"};
 
@@ -150,6 +151,92 @@ qreal FrameStrip::endX() const
     return xOf(end) + view->cell / 2;
 }
 
+// ------------------------------------------------------------ a number to drag
+DragNumber::DragNumber(const QString &tip, int lo, int hi, const QColor &accent, QWidget *parent, int height)
+    : TextButton(QString(), tip, parent, height)
+    , m_lo(lo)
+    , m_hi(hi)
+    , m_accent(accent)
+{
+    m_value = lo;
+    showValue();
+}
+
+void DragNumber::setRange(int lo, int hi)
+{
+    m_lo = lo;
+    m_hi = qMax(lo, hi);
+}
+
+void DragNumber::setValue(int v)
+{
+    if (m_drag) return;         // the hand decides while it drags
+    if (v != m_value) {
+        m_value = v;
+        showValue();
+    }
+}
+
+void DragNumber::showValue()
+{
+    // the small arrows say it can be dragged (they are in Roboto, unlike most symbols)
+    setText(QString::fromUtf8("\u2039 %1 \u203A").arg(m_value));
+}
+
+void DragNumber::mousePressEvent(QMouseEvent *e)
+{
+    m_down = true;
+    m_drag = false;
+    m_x0 = e->localPos().x();
+    m_v0 = m_value;
+    TextButton::mousePressEvent(e);
+}
+
+void DragNumber::mouseMoveEvent(QMouseEvent *e)
+{
+    if (!m_down) return;
+    const qreal dx = e->localPos().x() - m_x0;
+    if (!m_drag && std::abs(dx) > 10) {
+        m_drag = true;
+        setDown(false);         // a drag is not a tap
+    }
+    if (!m_drag) return;
+    const int v = qBound(m_lo, m_v0 + int(dx / qMax(4.0, stepPx)), m_hi);
+    if (v != m_value) {
+        m_value = v;
+        showValue();
+        hapticTick();
+        Q_EMIT dragged(v);
+    }
+}
+
+void DragNumber::mouseReleaseEvent(QMouseEvent *e)
+{
+    const bool drag = m_drag;
+    m_down = false;
+    m_drag = false;
+    if (drag) {
+        setDown(false);
+        Q_EMIT dropped(m_value);
+        return;
+    }
+    const bool inside = rect().contains(e->pos());
+    TextButton::mouseReleaseEvent(e);
+    if (inside) Q_EMIT tapped();
+}
+
+void DragNumber::paintEvent(QPaintEvent *e)
+{
+    TextButton::paintEvent(e);
+    if (!m_accent.isValid()) return;
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(m_accent);
+    const qreal w = qMin(width() * 0.6, 40 * sizes().scale);
+    p.drawRoundedRect(QRectF((width() - w) / 2, height() - 5, w, 3), 1.5, 1.5);
+}
+
 // ------------------------------------------------------------ paint
 void FrameStrip::paintEvent(QPaintEvent *)
 {
@@ -192,13 +279,17 @@ void FrameStrip::paintEvent(QPaintEvent *)
         const qreal x = xOf(fr) - cell / 2;
         p.drawLine(QPointF(x, top + 3), QPointF(x, top + h - 3));
     }
-    // the end handle (drag = length)
-    if (xe > -10 && xe < width() + 10) {
+    // the start and end markers (user 12-28): green flag = first frame, red flag = last; drag them
+    auto flag = [&](qreal x, const QColor &col, int dir) {
+        if (x < -20 || x > width() + 20) return;
         p.setPen(Qt::NoPen);
-        p.setBrush(T.fill);
-        p.drawPolygon(QPolygonF({QPointF(xe - 7, 2), QPointF(xe + 1, 2), QPointF(xe + 1, top + h),
-                                 QPointF(xe - 2, top + h), QPointF(xe - 2, 14), QPointF(xe - 7, 14)}));
-    }
+        p.setBrush(col);
+        p.drawRect(QRectF(x - 1.5, 1, 3, top + h - 1));
+        p.drawPolygon(QPolygonF({QPointF(x, 1), QPointF(x + dir * 13, 1), QPointF(x + dir * 9, 7.5),
+                                 QPointF(x + dir * 13, 14), QPointF(x, 14)}));
+    };
+    flag(xs, START_COLOR, 1);
+    flag(xe, END_COLOR, -1);
     if (bandOn) {
         const int lo = qMin(band0, band1), hi = qMax(band0, band1);
         p.setBrush(QColor(T.fill.red(), T.fill.green(), T.fill.blue(), 60));
@@ -252,10 +343,17 @@ void FrameStrip::mousePressEvent(QMouseEvent *e)
     m_press = e->pos();
     m_t0 = nowS();
     const int f = frameAt(x);
+    // the markers can be taken on the ruler and the top part of the row (a finger is wide)
+    if (y < RULER_H + rowH * 0.35) {
+        const qreal slop = qMax(16.0, 20 * sizes().scale);
+        const qreal ds = std::abs(x - (xOf(start) - view->cell / 2)), de = std::abs(x - endX());
+        if (qMin(ds, de) < slop) {
+            m_mode = ds < de ? "start" : "len";
+            return;
+        }
+    }
     if (y < RULER_H) {
-        if (std::abs(x - endX()) < 14) {
-            m_mode = "len";
-        } else {
+        {
             m_mode = "scrub";
             Q_EMIT scrubbed(f);
         }
@@ -308,6 +406,10 @@ void FrameStrip::mouseMoveEvent(QMouseEvent *e)
     } else if (m_mode == "len") {
         edgeScroll(x);
         Q_EMIT lengthChanged(qMax(start + 1, frameAt(x)));
+    } else if (m_mode == "start") {
+        edgeScroll(x);
+        // the green flag sits on the left edge of the first frame: the nearest edge is the new start
+        Q_EMIT startChanged(qBound(0, int(std::round(view->first + x / view->cell)), qMax(0, end - 1)));
     } else if (m_mode == "select") {
         edgeScroll(x);
         band1 = frameAt(x);
@@ -821,28 +923,59 @@ Timeline::Timeline(Controller *ctrl, QWidget *parent)
     btn("tmTlHoldMinus", "holdminus", "Remove one hold frame", actFn("remove_hold_frame"));
     autoBtn = btn("tmTlAuto", "auto", "Auto keyframe", actFn("auto_key"));
     autoBtn->setCheckable(true);
-    fps = new TextButton("24", "Frames per second", nullptr, BTN);
+    // the numbers (user 12-28): drag left / right like Blender, tap = type
+    fps = new DragNumber("Frames per second: drag left / right, or tap to type", 1, 120, QColor(), nullptr, BTN);
     fps->setObjectName("tmTlFps");
     fps->setIcon(icon("fps"));
     fps->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    fps->setPopupMode(QToolButton::InstantPopup);
-    QMenu *fpsMenu = touchMenu(new QMenu(fps));
-    fpsSlider = new ThickSlider("FPS", 1, 60, 24, QString(), nullptr, 300);
-    connect(fpsSlider, &ThickSlider::released, this, [this](int v) {
+    fps->stepPx = 10 * S;
+    connect(fps, &DragNumber::dropped, this, [this](int v) {
         if (c->image()) setFps(c->image(), v);
     });
-    auto *wa = new QWidgetAction(fpsMenu);
-    wa->setDefaultWidget(fpsSlider);
-    fpsMenu->addAction(wa);
-    connect(fpsMenu, &QMenu::aboutToShow, this, &Timeline::syncFpsSlider);
-    fps->setMenu(fpsMenu);
+    connect(fps, &DragNumber::tapped, this, [this] {
+        KisImageSP image = c->image();
+        if (!image) return;
+        QPointer<Timeline> self(this);
+        c->numberPad("Frames per second", Tm::fps(image), 1, 120, [self](qreal v) {
+            if (self && self->c->image()) {
+                setFps(self->c->image(), int(v));
+                self->sync();
+            }
+        });
+    });
     row->addWidget(fps);
     row->addStretch(1);
-    counter = new TextButton("0 / 24", "Tap to type the length of the animation", nullptr, BTN);
-    counter->setObjectName("tmTlCounter");
-    counter->setMinimumWidth(int(84 * S));
-    connect(counter, &QToolButton::clicked, this, &Timeline::typeLength);
-    row->addWidget(counter);
+    startNum = new DragNumber("First frame of the animation (green): drag, or tap to type", 0, 100000,
+                              QColor(70, 190, 100), nullptr, BTN);
+    startNum->setObjectName("tmTlStart");
+    connect(startNum, &DragNumber::dragged, this, &Timeline::setStart);
+    connect(startNum, &DragNumber::tapped, this, [this] {
+        KisImageSP image = c->image();
+        if (!image) return;
+        QPointer<Timeline> self(this);
+        c->numberPad("First frame of the animation", clipStart(image), 0, 100000, [self](qreal v) {
+            if (self) self->setStart(int(v));
+        });
+    });
+    row->addWidget(startNum);
+    curNum = new DragNumber("The frame on screen: drag to flip, or tap to type", 0, 100000, QColor(), nullptr, BTN);
+    curNum->setObjectName("tmTlCounter");
+    curNum->setMinimumWidth(int(64 * S));
+    curNum->stepPx = 16 * S;
+    connect(curNum, &DragNumber::dragged, this, &Timeline::go);
+    connect(curNum, &DragNumber::tapped, this, [this] {
+        QPointer<Timeline> self(this);
+        c->numberPad("Go to frame", shown(), 0, 100000, [self](qreal v) {
+            if (self) self->go(int(v));
+        });
+    });
+    row->addWidget(curNum);
+    endNum = new DragNumber("Last frame of the animation (red): drag, or tap to type", 1, 100000,
+                            QColor(225, 70, 70), nullptr, BTN);
+    endNum->setObjectName("tmTlEnd");
+    connect(endNum, &DragNumber::dragged, this, &Timeline::setLength);
+    connect(endNum, &DragNumber::tapped, this, &Timeline::typeLength);
+    row->addWidget(endNum);
     row->addStretch(1);
     floatBtn = btn("tmTlFloat", "tl_float", "Float the timeline / put it back at the bottom", [this] { toggleFloat(); });
     floatBtn->setCheckable(true);
@@ -858,6 +991,7 @@ Timeline::Timeline(Controller *ctrl, QWidget *parent)
     connect(strip, &FrameStrip::keysDeleted, this, [this](const QList<int> &f) { deleteKeys(f); });
     connect(strip, &FrameStrip::keyCleared, this, [this](int f) { clearFrame(f); });
     connect(strip, &FrameStrip::lengthChanged, this, &Timeline::setLength);
+    connect(strip, &FrameStrip::startChanged, this, &Timeline::setStart);
     pl->addWidget(strip);
     scroll = new QScrollBar(Qt::Horizontal);
     scroll->setFixedHeight(10);
@@ -1222,6 +1356,17 @@ void Timeline::setLength(int end)
     }
 }
 
+void Timeline::setStart(int start)
+{
+    KisImageSP image = c->image();
+    if (!image) return;
+    start = qBound(0, start, qMax(0, clipEnd(image) - 1));
+    if (start != clipStart(image)) {
+        setClipStart(image, start);
+        sync();
+    }
+}
+
 void Timeline::typeLength()
 {
     KisImageSP image = c->image();
@@ -1278,11 +1423,6 @@ void Timeline::syncOnion(KisNodeSP node)
         onion->setChecked(st);
         if (c->onion) c->onion->setOn(st);
     }
-}
-
-void Timeline::syncFpsSlider()
-{
-    if (c->image()) fpsSlider->setValue(Tm::fps(c->image()));
 }
 
 // ------------------------------------------------------------ sync
@@ -1363,7 +1503,7 @@ void Timeline::showFrame()
     const int end = qMax(strip->end, cur);
     keepInSight(cur);
     const QString text = QString("%1 / %2").arg(cur).arg(end);
-    counter->setText(text);
+    curNum->setValue(cur);
     flip->counter->setText(text);
     strip->cur = cur;
     strip->update();
@@ -1385,9 +1525,12 @@ void Timeline::sync()
     }
     keepInSight(cur);
     const QString text = QString("%1 / %2").arg(cur).arg(end);
-    counter->setText(text);
+    curNum->setValue(cur);
+    startNum->setValue(start);
+    endNum->setRange(start + 1, 100000);
+    endNum->setValue(end);
     flip->counter->setText(text);
-    fps->setText(QString::number(Tm::fps(image)));
+    fps->setValue(Tm::fps(image));
     const bool a = checked("auto_key");
     if (autoBtn->isChecked() != a) autoBtn->setChecked(a);
     const int shownN = qMax(4, int(strip->width() / view.cell));

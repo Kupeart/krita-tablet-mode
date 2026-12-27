@@ -59,6 +59,36 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent *e) override;
 };
 
+/// A number you can drag, like Blender's (user 12-28): press and drag left / right = smaller / bigger, a
+/// tap = type it. A coloured line under it can tell what it is (green = start, red = end).
+class DragNumber : public TextButton
+{
+    Q_OBJECT
+public:
+    DragNumber(const QString &tip, int lo, int hi, const QColor &accent = QColor(), QWidget *parent = nullptr,
+               int height = 30);
+    void setValue(int v);
+    void setRange(int lo, int hi);
+    int value() const { return m_value; }
+    qreal stepPx = 14;          ///< how far to drag for one step
+Q_SIGNALS:
+    void dragged(int value);    ///< while dragging
+    void dropped(int value);    ///< the drag ended
+    void tapped();              ///< no drag: type the number
+protected:
+    void mousePressEvent(QMouseEvent *e) override;
+    void mouseMoveEvent(QMouseEvent *e) override;
+    void mouseReleaseEvent(QMouseEvent *e) override;
+    void paintEvent(QPaintEvent *e) override;
+private:
+    void showValue();
+    int m_value = 0, m_lo = 0, m_hi = 100000;
+    QColor m_accent;
+    bool m_down = false, m_drag = false;
+    qreal m_x0 = 0;
+    int m_v0 = 0;
+};
+
 class FrameStrip : public QWidget
 {
     Q_OBJECT
@@ -91,6 +121,7 @@ Q_SIGNALS:
     void keysDeleted(const QList<int> &frames);
     void keyCleared(int frame);
     void lengthChanged(int end);
+    void startChanged(int start);   ///< the green start marker was dragged
 
 protected:
     void paintEvent(QPaintEvent *e) override;
@@ -238,8 +269,8 @@ public:
     TlGrip *grip;
     TlBar *bar;
     IconButton *addKey, *onion, *delBtn, *autoBtn, *floatBtn;
-    TextButton *clearBtn, *fps, *counter;
-    ThickSlider *fpsSlider;
+    TextButton *clearBtn;
+    DragNumber *fps, *startNum, *curNum, *endNum;      ///< 12-28: drag left / right like Blender, tap = type
     FrameStrip *strip;
     QScrollBar *scroll;
     bool playing = false;
@@ -266,9 +297,9 @@ private:
     void selectNone();
     void forget();
     void typeLength();
+    void setStart(int start);
     void onionTap();
     void syncOnion(KisNodeSP node);
-    void syncFpsSlider();
     QSet<int> keysIn(KisNodeSP node) const;
     void followFrame();
     void keepInSight(int cur);

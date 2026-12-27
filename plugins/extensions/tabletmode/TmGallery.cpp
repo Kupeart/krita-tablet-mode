@@ -9,7 +9,11 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
+#include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QImageReader>
+#include <QPointer>
+#include <QRunnable>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -46,12 +50,6 @@ namespace {
 const QStringList EXTS = {".kra", ".ora", ".png", ".jpg", ".jpeg", ".psd", ".tif", ".tiff", ".webp", ".bmp", ".gif"};
 const int HOLD_MS = 380;
 
-qint64 mtimeOf(const QString &p)
-{
-    const QFileInfo fi(p);
-    return fi.exists() ? fi.lastModified().toMSecsSinceEpoch() : 0;
-}
-
 QString newId()
 {
     return QUuid::createUuid().toString(QUuid::Id128).left(10);
@@ -84,6 +82,25 @@ QImage thumbImage(const QString &path, int size)
     if (!img.isNull() && qMax(img.width(), img.height()) > size)
         img = img.scaled(size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     return img;
+}
+
+namespace {
+// 12-28: a thumbnail is made once and kept as a small PNG in the cache folder; next time it is read from there
+// (opening every .kra again was what made the gallery slow on the tablet)
+QImage cachedThumb(const QString &path, qint64 mtime, int size, const QString &cacheDir)
+{
+    const QByteArray id = QCryptographicHash::hash(
+        QString("%1|%2|%3").arg(path).arg(mtime).arg(size).toUtf8(), QCryptographicHash::Md5).toHex();
+    const QString file = cacheDir + "/" + QString::fromLatin1(id) + ".png";
+    QImage img;
+    if (QFileInfo::exists(file) && img.load(file)) return img;
+    img = thumbImage(path, size);
+    if (!img.isNull()) {
+        QDir().mkpath(cacheDir);
+        img.save(file, "PNG", 30);
+    }
+    return img;
+}
 }
 
 bool moveToTrash(const QString &path, QString *target)
@@ -269,7 +286,7 @@ void GalleryGrid::paintEvent(QPaintEvent *e)
         } else {
             drawThumb(p, rect, it.path, lifted ? 0.35 : 1.0);
             name = QFileInfo(it.path).completeBaseName();
-            sub = QDateTime::fromMSecsSinceEpoch(mtimeOf(it.path)).toString("dd MMM yyyy");
+            sub = QDateTime::fromMSecsSinceEpoch(g->mtime(it.path)).toString("dd MMM yyyy");
         }
         if (g->isSelected(it)) {
             p.setPen(pen(T.fill, 4));
@@ -406,7 +423,13 @@ void GalleryGrid::down(const QPoint &pos, const QPoint &gpos, Kind kind)
     m_lifted = m_target = m_insert = -1;
     m_liftPosSet = false;
     m_idx = indexAt(pos);
-    if (m_idx >= 0) m_hold.start(kind == Finger ? 450 : HOLD_MS);
+    m_pressT.start();
+    if (m_idx >= 0) m_hold.start(holdMs());
+}
+
+int GalleryGrid::holdMs() const
+{
+    return m_kind == Finger ? 450 : HOLD_MS;
 }
 
 void GalleryGrid::cancel()
@@ -450,7 +473,15 @@ void GalleryGrid::move(const QPoint &pos, const QPoint &gpos)
     }
     // a pen shakes a little while it is held: only a clear move scrolls (and stops the hold)
     const int slop = m_kind == Mouse ? 10 : 16;
-    if (m_scrolling || std::abs(d.y()) > slop || std::abs(d.x()) > slop) {
+    const bool clear = std::abs(d.y()) > slop || std::abs(d.x()) > slop;
+    if (!m_scrolling && clear && m_idx >= 0 && m_pressT.isValid() && m_pressT.elapsed() >= holdMs()) {
+        // held long enough but the timer has not run yet (the app was busy): this is a drag of the picture
+        m_hold.stop();
+        lift();
+        move(pos, gpos);
+        return;
+    }
+    if (m_scrolling || clear) {
         m_hold.stop();
         m_scrolling = true;
         m_area->verticalScrollBar()->setValue(m_scroll0 - d.y());
@@ -485,7 +516,11 @@ void GalleryGrid::up(const QPoint &pos, const QPoint &gpos)
         else if (ins >= 0) Q_EMIT this->moved(item, ins);
         return;
     }
-    if (!m_scrolling && m_idx >= 0 && m_idx == indexAt(pos)) Q_EMIT opened(items[m_idx]);
+    if (!m_scrolling && m_idx >= 0 && m_idx == indexAt(pos)) {
+        // held long enough = mark it, even when the hold timer came late; only a short tap opens
+        if (m_pressT.isValid() && m_pressT.elapsed() >= holdMs()) Q_EMIT held(items[m_idx], gpos);
+        else Q_EMIT opened(items[m_idx]);
+    }
 }
 
 // ====================================================================== the gallery
@@ -583,7 +618,9 @@ Gallery::Gallery(Controller *ctrl, QWidget *parent)
     connect(grid, &GalleryGrid::droppedOut, this, &Gallery::droppedOut);
     connect(grid, &GalleryGrid::moved, this, &Gallery::moved);
     connect(grid, &GalleryGrid::held, this, [this](const GalleryItem &it) { select(it); });
-    connect(&m_loader, &QTimer::timeout, this, &Gallery::loadSome);
+    m_pool.setMaxThreadCount(2);
+    m_repaint.setSingleShot(true);
+    connect(&m_repaint, &QTimer::timeout, grid, QOverload<>::of(&QWidget::update));
     stacks = readStacks();
     hide();
 }
@@ -622,7 +659,7 @@ QStringList Gallery::allFiles() const
             res << a;
         }
     }
-    std::sort(res.begin(), res.end(), [](const QString &a, const QString &b) { return mtimeOf(a) > mtimeOf(b); });
+    std::sort(res.begin(), res.end(), [this](const QString &a, const QString &b) { return mtime(a) > mtime(b); });
     return res;
 }
 
@@ -665,7 +702,7 @@ QStringList Gallery::stackFiles(int i) const
     QStringList out;
     if (i < 0 || i >= stacks.size()) return out;
     for (const QString &p : stacks[i].files)
-        if (QFileInfo(p).isFile()) out << p;
+        if (mtime(p) > 0) out << p;
     return out;
 }
 
@@ -688,12 +725,12 @@ QList<GalleryItem> Gallery::itemList() const
         for (const QString &p : s.files) stacked.insert(p);
     QList<QPair<qint64, GalleryItem>> entries;
     for (const QString &p : allFiles())
-        if (!stacked.contains(p)) entries << qMakePair(mtimeOf(p), GalleryItem{false, p, -1});
+        if (!stacked.contains(p)) entries << qMakePair(mtime(p), GalleryItem{false, p, -1});
     for (int i = 0; i < stacks.size(); ++i) {
         const QStringList fs = stackFiles(i);
         if (fs.isEmpty()) continue;
         qint64 newest = 0;
-        for (const QString &p : fs) newest = qMax(newest, mtimeOf(p));
+        for (const QString &p : fs) newest = qMax(newest, mtime(p));
         entries << qMakePair(newest, GalleryItem{true, QString(), i});
     }
     std::stable_sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
@@ -747,33 +784,43 @@ void Gallery::moved(const GalleryItem &item, int place)
 }
 
 // ------------------------------------------------------------ thumbnails, a few at a time
+qint64 Gallery::mtime(const QString &path) const
+{
+    auto it = m_mtimes.constFind(path);
+    if (it != m_mtimes.constEnd()) return it.value();
+    const QFileInfo fi(path);
+    const qint64 t = fi.isFile() ? qMax<qint64>(1, fi.lastModified().toMSecsSinceEpoch()) : 0;
+    m_mtimes.insert(path, t);
+    return t;
+}
+
 QPixmap Gallery::thumb(const QString &path)
 {
-    const QString k = path + "|" + QString::number(mtimeOf(path));
+    const qint64 t = mtime(path);
+    const QString k = path + "|" + QString::number(t);
     auto it = m_thumbs.constFind(k);
     if (it != m_thumbs.constEnd()) return it.value();
-    if (m_noThumb.contains(k)) return QPixmap();
-    if (!m_queue.contains(k)) {
-        m_queue << k;
-        if (!m_loader.isActive()) m_loader.start(15);
-    }
+    if (m_noThumb.contains(k) || m_pending.contains(k)) return QPixmap();
+    // made in the background (12-28): reading the pictures on the main thread froze taps and holds
+    m_pending.insert(k);
+    const int size = int(grid->tileW * 1.4);
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/tm_thumbs";
+    QPointer<Gallery> self(this);
+    m_pool.start(QRunnable::create([self, k, path, t, size, dir] {
+        const QImage img = cachedThumb(path, t, size, dir);
+        QMetaObject::invokeMethod(qApp, [self, k, img] {
+            if (self) self->thumbLoaded(k, img);
+        }, Qt::QueuedConnection);
+    }));
     return QPixmap();
 }
 
-void Gallery::loadSome()
+void Gallery::thumbLoaded(const QString &k, const QImage &img)
 {
-    for (int n = 0; n < 3; ++n) {
-        if (m_queue.isEmpty()) {
-            m_loader.stop();
-            break;
-        }
-        const QString k = m_queue.takeFirst();
-        const QString path = k.left(k.lastIndexOf('|'));
-        const QImage img = thumbImage(path, int(grid->tileW * 1.4));
-        if (img.isNull()) m_noThumb.insert(k);
-        else m_thumbs.insert(k, QPixmap::fromImage(img));
-    }
-    grid->update();
+    m_pending.remove(k);
+    if (img.isNull()) m_noThumb.insert(k);
+    else m_thumbs.insert(k, QPixmap::fromImage(img));
+    if (!m_repaint.isActive()) m_repaint.start(40);     // several at once = one repaint
 }
 
 // ------------------------------------------------------------ show
@@ -791,6 +838,7 @@ void Gallery::open()
 
 void Gallery::refresh()
 {
+    m_mtimes.clear();       // files may have changed since: read their times again (once)
     back->setVisible(stackOpen >= 0);
     if (stackOpen >= 0 && stackOpen < stacks.size()) {
         title->setText(stacks[stackOpen].name);

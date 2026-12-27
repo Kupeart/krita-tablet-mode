@@ -3,7 +3,10 @@
  */
 #include "TmOnion.h"
 
+#include <QCoreApplication>
 #include <QMainWindow>
+#include <QPointer>
+#include <QRunnable>
 #include <QPainter>
 #include <QSet>
 
@@ -27,6 +30,38 @@ QString ghostKey(const QString &node, int t)
 {
     return node + "|" + QString::number(t);
 }
+
+// how dark each pixel would look on white paper becomes the ghost's opacity (white and see-through parts
+// vanish), in the ghost's colour, premultiplied; then 1/2, 1/4 and 1/8 copies for a zoomed-out view.
+// Runs in the background thread: touches nothing but its own images.
+QVector<QImage> tint(const QImage &src, QRgb color)
+{
+    const int w = src.width(), h = src.height();
+    QImage img(w, h, QImage::Format_ARGB32_Premultiplied);
+    const int cr = qRed(color), cg = qGreen(color), cb = qBlue(color);
+    for (int y = 0; y < h; ++y) {
+        const QRgb *in = reinterpret_cast<const QRgb *>(src.constScanLine(y));
+        QRgb *out = reinterpret_cast<QRgb *>(img.scanLine(y));
+        for (int x = 0; x < w; ++x) {
+            const QRgb p = in[x];
+            const int a = qAlpha(p);
+            if (!a) {
+                out[x] = 0;
+                continue;
+            }
+            const int lum = (qRed(p) * 77 + qGreen(p) * 151 + qBlue(p) * 28) >> 8;
+            const int d = a * (255 - lum) / 255;
+            out[x] = qRgba(cr * d / 255, cg * d / 255, cb * d / 255, d);
+        }
+    }
+    QVector<QImage> lv{img};
+    for (int i = 1; i < 4; ++i) {
+        const QImage &up = lv.last();
+        lv << up.scaled(qMax(1, up.width() / 2), qMax(1, up.height() / 2), Qt::IgnoreAspectRatio,
+                        Qt::SmoothTransformation);
+    }
+    return lv;
+}
 }
 
 OnionOverlay::OnionOverlay(Controller *ctrl, QWidget *parent)
@@ -48,6 +83,13 @@ OnionOverlay::OnionOverlay(Controller *ctrl, QWidget *parent)
     m_prefetch.setSingleShot(true);
     m_prefetch.setInterval(30);
     connect(&m_prefetch, &QTimer::timeout, this, &OnionOverlay::prefetchStep);
+    m_pool.setMaxThreadCount(1);        // one helper: the rest of the tablet keeps drawing smoothly
+    m_ready.setSingleShot(true);
+    m_ready.setInterval(15);
+    connect(&m_ready, &QTimer::timeout, this, [this] {
+        m_compSig.clear();
+        follow();
+    });
 }
 
 void OnionOverlay::watch()
@@ -178,33 +220,33 @@ OnionOverlay::Ghost *OnionOverlay::ghost(KisNodeSP node, KisImageSP image, int t
     Ghost g;
     g.color = color.rgb();
     QPoint off;
+    // reading the drawing has to happen here (Krita's data); the slow per-pixel work goes to the helper
     const QImage src = frameDrawing(node, t, QRect(0, 0, image->width(), image->height()), &off);
     if (!src.isNull()) {
-        // one pass: how dark each pixel would look on white paper becomes the ghost's opacity
-        // (white and see-through parts vanish), in the ghost's colour, premultiplied
-        const int w = src.width(), h = src.height();
-        QImage img(w, h, QImage::Format_ARGB32_Premultiplied);
-        const int cr = color.red(), cg = color.green(), cb = color.blue();
-        for (int y = 0; y < h; ++y) {
-            const QRgb *in = reinterpret_cast<const QRgb *>(src.constScanLine(y));
-            QRgb *out = reinterpret_cast<QRgb *>(img.scanLine(y));
-            for (int x = 0; x < w; ++x) {
-                const QRgb p = in[x];
-                const int a = qAlpha(p);
-                if (!a) {
-                    out[x] = 0;
-                    continue;
-                }
-                const int lum = (qRed(p) * 77 + qGreen(p) * 151 + qBlue(p) * 28) >> 8;
-                const int d = a * (255 - lum) / 255;
-                out[x] = qRgba(cr * d / 255, cg * d / 255, cb * d / 255, d);
-            }
-        }
-        g.img[0] = img;
         g.off = off;
-        g.none = false;
+        g.pending = true;
+        g.serial = ++m_serial;
+        const quint64 serial = g.serial;
+        const QRgb col = g.color;
+        QPointer<OnionOverlay> self(this);
+        m_pool.start(QRunnable::create([self, k, serial, src, col] {
+            const QVector<QImage> lv = tint(src, col);
+            QMetaObject::invokeMethod(qApp, [self, k, serial, lv] {
+                if (self) self->ghostMade(k, serial, lv);
+            }, Qt::QueuedConnection);
+        }));
     }
     return &m_ghosts.insert(k, g).value();
+}
+
+void OnionOverlay::ghostMade(const QString &k, quint64 serial, const QVector<QImage> &levels)
+{
+    auto it = m_ghosts.find(k);
+    if (it == m_ghosts.end() || it->serial != serial || levels.isEmpty()) return;     // dropped meanwhile
+    for (int i = 0; i < 4 && i < levels.size(); ++i) it->img[i] = levels[i];
+    it->pending = false;
+    it->none = false;
+    if (!m_ready.isActive()) m_ready.start();
 }
 
 const QImage &OnionOverlay::level(Ghost *g, int lv)
@@ -326,34 +368,53 @@ bool OnionOverlay::compose(KisImageSP image, KisNodeSP node, QWidget *cv)
         return true;
     }
     const qreal dpr = devicePixelRatioF();
-    QImage img(int(size.width() * dpr), int(size.height() * dpr), QImage::Format_ARGB32_Premultiplied);
-    img.setDevicePixelRatio(dpr);
-    img.fill(Qt::transparent);
-    QPainter p(&img);
-    p.setRenderHint(QPainter::SmoothPixmapTransform, m_smooth);
     // zoomed out: draw a smaller copy of each ghost (much less to scale on every change)
     const qreal scale = std::sqrt(qAbs(tr.determinant())) * dpr;
     int lv = 0;
     for (qreal s2 = scale; lv < 3 && s2 < 0.6; s2 *= 2) ++lv;
     const qreal base = opts.opacity / 100.0;
     const QList<int> *groups[2] = {&before, &after};
+    struct Draw {
+        Ghost *g;
+        qreal opacity;
+    };
+    QList<Draw> draws;
+    QRectF box;
     for (int gi = 0; gi < 2; ++gi) {
         const QList<int> &group = *groups[gi];
         for (int i = group.size() - 1; i >= 0; --i) {
             Ghost *g = ghost(node, image, group[i], cols[gi]);
             if (!g || g->none) continue;
-            const QImage &im = level(g, lv);
-            p.setOpacity(qMax(0.1, base * (1.0 - 0.3 * i)));
-            QTransform t = QTransform::fromScale(1 << lv, 1 << lv);
-            t *= QTransform::fromTranslate(g->off.x(), g->off.y());
-            t *= tr;
-            p.setTransform(t);
-            p.drawImage(0, 0, im);
+            draws << Draw{g, qMax(0.1, base * (1.0 - 0.3 * i))};
+            box |= tr.mapRect(QRectF(QPointF(g->off), QSizeF(g->img[0].size())));
         }
+    }
+    // 12-28: the picture is only as big as the ghosts on screen, not the whole screen: it is drawn again with
+    // every update of the canvas under it, so a small one keeps drawing fast
+    const QRect area = (box.adjusted(-2, -2, 2, 2) & QRectF(QPointF(0, 0), QSizeF(size))).toAlignedRect();
+    if (draws.isEmpty() || area.isEmpty()) {
+        m_comp = QImage();
+        if (!m_wanted.isEmpty()) m_prefetch.start();
+        return true;
+    }
+    QImage img(int(area.width() * dpr), int(area.height() * dpr), QImage::Format_ARGB32_Premultiplied);
+    img.setDevicePixelRatio(dpr);
+    img.fill(Qt::transparent);
+    QPainter p(&img);
+    p.setRenderHint(QPainter::SmoothPixmapTransform, m_smooth);
+    for (const Draw &d : draws) {
+        const QImage &im = level(d.g, lv);
+        p.setOpacity(d.opacity);
+        QTransform t = QTransform::fromScale(1 << lv, 1 << lv);
+        t *= QTransform::fromTranslate(d.g->off.x(), d.g->off.y());
+        t *= tr;
+        t *= QTransform::fromTranslate(-area.x(), -area.y());
+        p.setTransform(t);
+        p.drawImage(0, 0, im);
     }
     p.end();
     m_comp = img;
-    m_compAt = tl;
+    m_compAt = tl + area.topLeft();
     // ghosts of drawings that are not neighbours (or made ahead) any more are let go
     QSet<QString> keep;
     for (int t : before + after) keep.insert(ghostKey(nid(node), t));
