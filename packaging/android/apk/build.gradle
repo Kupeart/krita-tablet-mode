@@ -184,6 +184,9 @@ android {
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'),
                     'proguard-rules.pro'
+            // Krita Tablet Mode (unofficial): its own app id, so it installs next to the official Krita
+            applicationIdSuffix ".tabletmode"
+            versionNameSuffix "-tablet"
         }
         nightly {
             initWith release
