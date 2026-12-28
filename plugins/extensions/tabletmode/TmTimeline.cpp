@@ -553,9 +553,6 @@ bool FrameStrip::event(QEvent *ev)
 }
 
 // ====================================================================== the scrubber in the flip box
-namespace {
-const qreal STEP_BASE = 20.0;    // px of hand movement for one step when moving slowly (times the UI size)
-}
 
 Scrubber::Scrubber(QWidget *parent)
     : QWidget(parent)
@@ -672,28 +669,6 @@ FlipBox::FlipBox(Timeline *tl, QWidget *parent)
     scrub = new Scrubber;
     connect(scrub, &Scrubber::stepped, this, [this](int dir) { m_tl->step(dir); });
     lay->addWidget(scrub);
-    // 12-28 tuning session (user): two sliders to find the right flipping speed; the numbers that feel right
-    // become the new defaults and these go away
-    scrub->stepBase = qBound(4, setting("scrub_step", QString::number(int(STEP_BASE))).toInt(), 120);
-    scrub->boost = qBound(0, setting("scrub_boost", "100").toInt(), 200);
-    tune = new QWidget;
-    tune->setObjectName("tmScrubTune");
-    auto *tuneLay = new QHBoxLayout(tune);
-    tuneLay->setContentsMargins(0, 0, 0, 0);
-    tuneLay->setSpacing(6);
-    auto *dist = new ThickSlider("Px per frame", 4, 120, scrub->stepBase, " px", nullptr, int(150 * sizes().scale));
-    dist->setObjectName("tmScrubStep");
-    dist->setToolTip("TEST: how far to move for one frame (bigger = slower flipping)");
-    connect(dist, &ThickSlider::changed, this, [this](int v) { scrub->stepBase = v; });
-    connect(dist, &ThickSlider::released, this, [](int v) { setSetting("scrub_step", QString::number(v)); });
-    tuneLay->addWidget(dist);
-    auto *bst = new ThickSlider("Fast-hand boost", 0, 200, scrub->boost, "%", nullptr, int(150 * sizes().scale));
-    bst->setObjectName("tmScrubBoost");
-    bst->setToolTip("TEST: how much a quick hand flips further (0 = always one frame per step)");
-    connect(bst, &ThickSlider::changed, this, [this](int v) { scrub->boost = v; });
-    connect(bst, &ThickSlider::released, this, [](int v) { setSetting("scrub_boost", QString::number(v)); });
-    tuneLay->addWidget(bst);
-    lay->addWidget(tune);
     auto *mid = new QHBoxLayout;
     caption = new QLabel("Scrub");
     caption->setProperty("dim", QStringLiteral("true"));

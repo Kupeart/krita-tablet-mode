@@ -1241,9 +1241,18 @@ void ActionRow::fillTransform()
         });
         addSep();
     } else {
-        btn("fliph", "mirrorNodeX", "Mirror the layer horizontally");
-        btn("flipv", "mirrorNodeY", "Mirror the layer vertically");
-        btn("rot90", "rotateLayerCW90", QString::fromUtf8("Rotate 90°"));
+        // 12-28: the transform's own flip / turn (around the box's own centre), not Krita's "mirror the layer"
+        // actions, which turn the whole layer around the middle of the canvas
+        auto toolBtn = [this](const QString &name, const QString &fallback) {
+            return [this, name, fallback] {
+                if (auto *b = qobject_cast<QAbstractButton *>(opt("QAbstractButton", name))) b->click();
+                else act(fallback);
+            };
+        };
+        btn("fliph", QString(), "Flip the selection left / right", false, toolBtn("flipXButton", "mirrorNodeX"));
+        btn("flipv", QString(), "Flip the selection up / down", false, toolBtn("flipYButton", "mirrorNodeY"));
+        btn("rot90", QString(), QString::fromUtf8("Turn the selection 90°"), false,
+            toolBtn("rotateCWButton", "rotateLayerCW90"));
         addSep();
     }
     IconButton *touch = btn("pen_mode", QString(), QString(), false, [this] { toggleTouchMode(); });

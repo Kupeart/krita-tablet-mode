@@ -161,10 +161,10 @@ class Scrubber : public QWidget
 public:
     explicit Scrubber(QWidget *parent = nullptr);
     qreal offset = 0;           ///< how far the ruler has moved (for drawing it)
-    /// 12-28 tuning session (temporary sliders in the flip box): px of hand movement per frame, and how much a
-    /// quick hand speeds it up (100 = as before, 0 = never faster)
-    int stepBase = 20;
-    int boost = 100;
+    /// px of hand movement per frame, and how much a quick hand speeds it up (100 = up to 3 frames per mark,
+    /// 0 = never faster): found in the 12-28 tuning session
+    int stepBase = 54;
+    int boost = 88;
 Q_SIGNALS:
     void stepped(int dir);
 protected:
@@ -202,7 +202,6 @@ public:
     void syncMode();
     QLabel *counter;
     QString playIcon;
-    QWidget *tune = nullptr;        ///< 12-28: the scrub speed test sliders (temporary)
 private:
     Timeline *m_tl;
 };

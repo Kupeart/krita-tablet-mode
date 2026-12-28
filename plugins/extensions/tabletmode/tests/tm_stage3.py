@@ -429,8 +429,6 @@ def __main__(args):
               and shown(host, "tmFlipBox") is not None)
         strip = shown(host, "tmFrameStrip")
         check("timeline shows the frames", strip is not None and strip.width() > 100)
-        check("the flip box has the scrub speed test sliders (12-28 tuning session)",
-              shown(host, "tmScrubStep") is not None and shown(host, "tmScrubBoost") is not None)
         # 12-28: a flip shows the frame at once and the picture's own time follows a moment later
         doc.setCurrentTime(0)
         wait(400)
@@ -467,6 +465,52 @@ def __main__(args):
         doc.setFullClipRangeEndTime(end0)
         wait(300)
     section("animation", animation)
+
+    # ---------------------------------------------------------------- transform flip (12-28)
+    def flip():
+        # a small block near the left edge; flipped in the transform it must stay where it is (mirrored in its
+        # own box), not jump to the right side of the canvas
+        fl = doc.createNode("FlipTest", "paintlayer")
+        doc.rootNode().addChildNode(fl, None)
+        px = bytearray(W * H * 4)
+        for y in range(100, 200):                   # an L: a bar on top, a tall leg on the left
+            for x in range(40, 120):
+                if y < 120 or x < 60:
+                    i = (y * W + x) * 4
+                    px[i:i + 4] = bytes((0, 0, 0, 255))
+        fl.setPixelData(bytes(px), 0, 0, W, H)
+        doc.setActiveNode(fl)
+        doc.refreshProjection()
+        wait(400)
+        b0 = fl.bounds()
+        k.action("KisToolTransform").trigger()
+        wait(1200)
+        row = shown(host, "tmActionRow")
+        fb = next((b for b in row.findChildren(QToolButton) if b.isVisible()
+                   and b.toolTip().startswith("Flip the selection left")), None) if row is not None else None
+        if fb is not None:
+            fb.setObjectName("tmTestFlip")
+            tap("tmTestFlip")
+            wait(800)
+            ap = next((b for b in row.findChildren(QToolButton) if b.isVisible()
+                       and b.toolTip().startswith("Apply the transform")), None)
+            if ap is not None:
+                ap.setObjectName("tmTestApply")
+                tap("tmTestApply")
+            wait(1500)
+        b1 = fl.bounds()
+        leg_left = bytes(fl.pixelData(50, 180, 1, 1))[3]
+        leg_right = bytes(fl.pixelData(110, 180, 1, 1))[3]
+        check("transform flip mirrors in place (around the selection, not the canvas)",
+              fb is not None and abs(b1.x() - b0.x()) <= 2 and abs(b1.width() - b0.width()) <= 2
+              and leg_left < 50 and leg_right > 200,
+              str((fb is not None, (b0.x(), b0.width()), (b1.x(), b1.width()), leg_left, leg_right)))
+        k.action("KritaShape/KisToolBrush").trigger()
+        wait(400)
+        fl.remove()
+        doc.setActiveNode(layer)
+        wait(300)
+    section("transform flip", flip)
 
     # ---------------------------------------------------------------- eraser: own brush and size (12-22)
     def eraser():
