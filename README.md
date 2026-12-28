@@ -1,3 +1,8 @@
+> ## Krita Tablet Mode (unofficial)
+> This is an **unofficial fork** of Krita with a touch-first layout for Android tablets.
+> Read [**TABLET_MODE.md**](TABLET_MODE.md) to install and use it; download the APK from [Releases](../../releases).
+> It is not made or supported by the Krita Foundation or KDE. Krita's own README follows below.
+
 ![Picture](https://krita.org/images/krita-logo-light.svg)
 
 | CI Name     | Master | Stable | Release |
