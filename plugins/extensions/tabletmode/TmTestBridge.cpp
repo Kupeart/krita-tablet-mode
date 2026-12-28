@@ -2,6 +2,9 @@
  *  SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "TmTestBridge.h"
+#include "TmController.h"
+#include "TmLayerMenus.h"
+#include "TmLayers.h"
 
 #include <QtMath>
 #include <cmath>
@@ -91,6 +94,36 @@ bool TestBridge::touchTwist(const QString &widget, int cx, int cy, int r, double
         pump(16);
     }
     QTest::touchEvent(win, m_touch).release(0, pt(0, 1), win).release(1, pt(1, 1), win);
+    pump(30);
+    return true;
+}
+
+bool TestBridge::touchFingers(const QString &widget, int fingers, int x, int y, int dx, int dy, int steps)
+{
+    QWidget *w = find(widget);
+    if (!w || !w->window()->windowHandle() || fingers < 1) return false;
+    if (!m_touch) m_touch = QTest::createTouchDevice(QTouchDevice::TouchScreen);
+    QWindow *win = w->window()->windowHandle();
+    auto pt = [&](int finger, double t) {
+        const int fx = x + (finger - (fingers - 1) / 2) * 60;
+        return w->mapTo(w->window(), QPoint(int(fx + dx * t), int(y + dy * t)));
+    };
+    {
+        QTest::QTouchEventSequence seq = QTest::touchEvent(win, m_touch);
+        for (int f = 0; f < fingers; ++f) seq.press(f, pt(f, 0), win);
+    }
+    pump(30);
+    steps = qMax(1, steps);
+    for (int i = 1; i <= steps; ++i) {
+        QTest::QTouchEventSequence seq = QTest::touchEvent(win, m_touch);
+        for (int f = 0; f < fingers; ++f) seq.move(f, pt(f, double(i) / steps), win);
+        seq.commit();
+        pump(16);
+    }
+    {
+        QTest::QTouchEventSequence seq = QTest::touchEvent(win, m_touch);
+        for (int f = 0; f < fingers; ++f) seq.release(f, pt(f, 1), win);
+    }
     pump(30);
     return true;
 }
@@ -189,6 +222,14 @@ bool TestBridge::penPath(const QString &widget, const QString &points, double pr
     }
     send(pts.last(), Qt::NoButton, 0.0);
     pump(100);
+    return true;
+}
+
+bool TestBridge::openLayerBlend()
+{
+    LayersPanel *p = qobject_cast<LayersPanel *>(find(QStringLiteral("tmLayers")));
+    if (!p || !p->blend || !p->c || !p->c->activeNode()) return false;
+    p->blend->openFor(p->c->activeNode(), QPoint());
     return true;
 }
 

@@ -2,6 +2,9 @@
  *  SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "TmSidebar.h"
+
+#include <QCursor>
+#include <QPointer>
 #include "TmController.h"
 #include "TmDock.h"
 #include "TmDPad.h"
@@ -380,7 +383,7 @@ SideStrip::Target SideStrip::sizeTarget() const
     return t;
 }
 
-void SideStrip::sizeChanged(qreal u, bool previewOnly)
+void SideStrip::sizeChanged(qreal u, bool previewOnly, const QPoint &at)
 {
     qreal px = unitToSize(u);
     if (!previewOnly) {
@@ -391,7 +394,46 @@ void SideStrip::sizeChanged(qreal u, bool previewOnly)
         }
     }
     size->setText(fmtSize(px));
-    c->sizePreview(px);
+    c->sizePreview(px, at);
+}
+
+// ------------------------------------------------------------ three fingers (12-28)
+void SideStrip::gestureBegin()
+{
+    m_gSize0 = size->value();
+    m_gOp0 = opacity->value();
+    m_gOffShown = false;
+}
+
+void SideStrip::gestureSize(qreal up, const QPoint &at)
+{
+    // the whole height of the window = from the smallest to the biggest size (a calm, exact change)
+    const qreal span = c->host ? qMax(300, c->host->height()) : 1000;
+    const qreal u = qBound(0.0, m_gSize0 + up / span, 1.0);
+    size->setValue(u);
+    sizeChanged(u, false, at);
+}
+
+void SideStrip::gestureOpacity(qreal right, const QPoint &at)
+{
+    Q_UNUSED(at);
+    if (!opacity->off().isEmpty()) {
+        if (!m_gOffShown) c->flashAlways(opacity->off());
+        m_gOffShown = true;
+        return;
+    }
+    // most of the window's width = 0 to 100 %
+    const qreal span = c->host ? qMax(300.0, c->host->width() * 0.8) : 1000.0;
+    const qreal u = qBound(0.0, m_gOp0 + right / span, 1.0);
+    opacity->setValue(u);
+    opacityChanged(u);
+    c->flash(QString("%1  %2%").arg(flowMode ? "Flow" : "Opacity").arg(qRound(u * 100)));
+}
+
+void SideStrip::gestureEnd()
+{
+    QPointer<Controller> ctrl(c);
+    QTimer::singleShot(400, this, [ctrl] { if (ctrl) ctrl->sizePreview(-1); });
 }
 
 QString SideStrip::presetKey() const
@@ -611,19 +653,30 @@ void ModifierDrawer::releaseAll()
 SizePreview::SizePreview(QWidget *parent)
     : QWidget(parent)
 {
+    setObjectName("tmSizePreview");
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
     hide();
     m_timer.setSingleShot(true);
     connect(&m_timer, &QTimer::timeout, this, &QWidget::hide);
 }
 
-void SizePreview::showSize(qreal d)
+void SizePreview::showSize(qreal d, const QPoint &at)
 {
     QWidget *par = parentWidget();
     d = qMax(4.0, qMin(qreal(qMin(par->width(), par->height()) - 40), d));
     m_d = d;
     const int s = int(d) + 8;
-    setGeometry((par->width() - s) / 2, (par->height() - s) / 2, s, s);
+    // beside the hand (user 12-28), on the side with more room, kept inside the window
+    const QPoint p = par->mapFromGlobal(at.isNull() ? QCursor::pos() : at);
+    int cx = par->width() / 2, cy = par->height() / 2;
+    if (par->rect().contains(p)) {
+        const int gap = int(40 * sizes().scale);
+        cx = p.x() < par->width() / 2 ? p.x() + gap + s / 2 : p.x() - gap - s / 2;
+        cy = p.y();
+    }
+    cx = qBound(s / 2, cx, qMax(s / 2, par->width() - s / 2));
+    cy = qBound(s / 2, cy, qMax(s / 2, par->height() - s / 2));
+    setGeometry(cx - s / 2, cy - s / 2, s, s);
     show();
     raise();
     update();

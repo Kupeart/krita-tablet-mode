@@ -995,6 +995,27 @@ int LayerList::upShift(qreal y) const
 bool LayerList::event(QEvent *ev)
 {
     const QEvent::Type t = ev->type();
+    // 12-28: a pen or finger on a panel opened between the rows (the blend modes) is that panel's: left
+    // alone here, Qt turns it into a click on the button under it. Taking it froze the blend mode list on the
+    // tablet (nothing could be picked, and the row behind started a drag).
+    if ((t == QEvent::TabletPress && !m_penDown) || t == QEvent::TouchBegin) {
+        QPointF at;
+        if (t == QEvent::TabletPress) {
+            at = static_cast<QTabletEvent *>(ev)->posF();
+        } else {
+            const auto pts = static_cast<QTouchEvent *>(ev)->touchPoints();
+            if (!pts.isEmpty()) at = pts.first().pos();
+        }
+        QWidget *child = childAt(at.toPoint());
+        if (child && child->isVisible()) {
+            ev->ignore();
+            return false;
+        }
+    }
+    if (t == QEvent::TabletRelease && !m_penDown) {         // the press went to a panel above the rows
+        ev->ignore();
+        return false;
+    }
     // The pen is taken as tablet events: on Android its copies come as touches (a vertical move then
     // scrolls instead of lifting the layer) or not at all, so dragging layers with the pen did nothing.
     if (t == QEvent::TabletPress || t == QEvent::TabletMove || t == QEvent::TabletRelease) {

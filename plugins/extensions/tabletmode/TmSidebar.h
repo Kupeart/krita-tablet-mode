@@ -93,6 +93,12 @@ public:
     void syncMarks();
     void applyRepeat();
     void sync(qreal sizePx, qreal opacity);
+    /// 12-28: three fingers up / down = size, sideways = opacity or flow (what the lower slider shows); the
+    /// distances are from where the fingers started, `at` is between the fingers (global)
+    void gestureBegin();
+    void gestureSize(qreal up, const QPoint &at);
+    void gestureOpacity(qreal right, const QPoint &at);
+    void gestureEnd();
     QJsonObject presets() const;
     QString presetKey() const;
 
@@ -112,7 +118,7 @@ private:
         bool ok = false;
     };
     Target sizeTarget() const;
-    void sizeChanged(qreal u, bool previewOnly = false);
+    void sizeChanged(qreal u, bool previewOnly = false, const QPoint &at = QPoint());
     void store(const QJsonObject &data);
     void presetSave();
     void presetDelete(qreal u);
@@ -129,6 +135,8 @@ private:
     LongPress *m_pickHold;
     LongPress *m_eraseHold;
     bool m_heldEraser = false;
+    qreal m_gSize0 = 0, m_gOp0 = 0;
+    bool m_gOffShown = false;
 };
 
 /// Shift / Ctrl / Alt chips that stay pressed until tapped again (sent to the canvas as held keys).
@@ -151,7 +159,9 @@ class SizePreview : public QWidget
     Q_OBJECT
 public:
     explicit SizePreview(QWidget *parent = nullptr);
-    void showSize(qreal diameterScreenPx);
+    /// at = where the hand is (global); empty = the last pen / finger position. The circle sits beside it
+    /// (12-28: it was always in the middle of the window, far from the hand)
+    void showSize(qreal diameterScreenPx, const QPoint &at = QPoint());
 
 protected:
     void paintEvent(QPaintEvent *e) override;

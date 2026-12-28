@@ -119,6 +119,34 @@ def __main__(args):
             lst = shown(host, "tmLayerList")
             check("layers panel lists the picture's layers", lst is not None and lst.height() > 20,
                   lst.geometry() if lst else None)
+        # 12-28: on the tablet the blend mode list took no pen taps (the layer list behind it took them)
+        for how in ("mouse", "pen", "finger"):
+            node = doc.activeNode()
+            node.setBlendingMode("normal")
+            wait(200)
+            bridge("openLayerBlend")
+            wait(700)
+            bp = shown(host, "tmBlendPanel")
+            rows = [w for w in bp.findChildren(QToolButton) if w.isVisible() and w.metaObject().className() == "Tm::MenuRow"
+                    and w.accessibleName().strip() not in ("", "Normal")] if bp is not None else []
+            if rows:
+                for w in host.findChildren(QWidget, "tmTestRow"):
+                    w.setObjectName("")
+                rows[0].setObjectName("tmTestRow")
+                if how == "mouse":
+                    tap("tmTestRow")
+                elif how == "pen":
+                    bridge("penStroke", "tmTestRow", 0.5, 0.5, 0.5, 0.5, 0.6, 0, 0, 1)
+                else:
+                    bridge("touchTap", "tmTestRow", rows[0].width() // 2, rows[0].height() // 2)
+                wait(700)
+            check("a %s tap picks a blend mode in the layers panel" % how,
+                  bp is not None and rows and doc.activeNode().blendingMode() != "normal",
+                  str((bp is not None, len(rows), doc.activeNode().blendingMode())))
+            doc.activeNode().setBlendingMode("normal")
+            if shown(host, "tmBlendPanel") is not None:
+                shown(host, "tmBlendPanel").hide()
+            wait(300)
         tap("tmLayersBtn")
         wait(600)
         check("Layers button closes it again", shown(host, "tmLayers") is None)
@@ -401,6 +429,14 @@ def __main__(args):
               and shown(host, "tmFlipBox") is not None)
         strip = shown(host, "tmFrameStrip")
         check("timeline shows the frames", strip is not None and strip.width() > 100)
+        check("the flip box has the scrub speed test sliders (12-28 tuning session)",
+              shown(host, "tmScrubStep") is not None and shown(host, "tmScrubBoost") is not None)
+        # 12-28: a flip shows the frame at once and the picture's own time follows a moment later
+        doc.setCurrentTime(0)
+        wait(400)
+        tap("tmFlipNext")
+        wait(600)
+        check("next frame: the picture's time follows the frame on screen", doc.currentTime() == 1, doc.currentTime())
         doc.setCurrentTime(0)
         wait(300)
         # 12-28: the numbers can be dragged like in Blender; the green / red flags move the start / end
@@ -662,6 +698,50 @@ def __main__(args):
     section("12-27 round", round1227)
 
     # ---------------------------------------------------------------- new canvas: the old picture is saved and closed
+    def round1228():
+        canvas = next((w for w in q.findChildren(QWidget)
+                       if w.metaObject().className() == "KisOpenGLCanvas2" and w.isVisible()), None)
+        cls = canvas.metaObject().className()
+        k.action("KritaShape/KisToolBrush").trigger()
+        wait(400)
+        view = k.activeWindow().activeView()
+        size0 = view.brushSize()
+        cx, cy = canvas.width() // 2, canvas.height() // 2 + 120
+        # three fingers up = a bigger brush, and the size circle shows beside the hand
+        seen = {}
+
+        def watch_preview():
+            pv = shown(host, "tmSizePreview")
+            if pv is not None:
+                seen["geo"] = pv.geometry()     # the last place: where the fingers ended
+        t = QTimer()
+        t.timeout.connect(watch_preview)
+        t.start(30)
+        bridge("touchFingers", cls, 3, cx, cy, 0, -240, 16)
+        wait(300)
+        t.stop()
+        size1 = view.brushSize()
+        check("three fingers up make the brush bigger", size1 > size0 * 1.2, str((size0, size1)))
+        mid = canvas.mapTo(host, QPoint(cx, cy - 240))
+        geo = seen.get("geo")
+        near = geo is not None and abs(geo.center().y() - mid.y()) < geo.height() // 2 + 160 \
+            and abs(geo.center().x() - mid.x()) < geo.width() // 2 + 200
+        check("the size circle shows next to the fingers", near, str((geo, mid)))
+        bridge("touchFingers", cls, 3, cx, cy - 240, 0, 240, 16)
+        wait(300)
+        check("three fingers down make it smaller again", view.brushSize() < size1, str((size1, view.brushSize())))
+        # three fingers sideways = opacity (or flow, whichever the lower slider shows)
+        k.writeSetting("tablet_mode", "side_op_mode", "opacity")
+        op0 = view.paintingOpacity()
+        bridge("touchFingers", cls, 3, cx, cy, -200, 0, 16)
+        wait(400)
+        check("three fingers sideways change the opacity", view.paintingOpacity() < op0 - 0.1,
+              str((op0, view.paintingOpacity())))
+        view.setPaintingOpacity(op0)
+        view.setBrushSize(size0)
+        wait(300)
+    section("12-28 round", round1228)
+
     def newdoc():
         ok = run_action(host, "file", "New canvas")
         nd = shown(host, "tmNewDoc")

@@ -3,6 +3,15 @@
  */
 #include "TmTimeline.h"
 
+#include <QDebug>
+#include <QElapsedTimer>
+
+#include <KisPart.h>
+#include <KisPlaybackEngine.h>
+#include <kis_canvas2.h>
+#include <KisCanvasAnimationState.h>
+#include <animation/KisFrameDisplayProxy.h>
+
 #include <QApplication>
 #include <QDateTime>
 #include <QHBoxLayout>
@@ -565,7 +574,7 @@ Scrubber::Scrubber(QWidget *parent)
 
 qreal Scrubber::stepPx() const
 {
-    return STEP_BASE * sizes().scale;
+    return qMax(2, stepBase) * sizes().scale;
 }
 
 void Scrubber::mousePressEvent(QMouseEvent *e)
@@ -585,8 +594,9 @@ void Scrubber::mouseMoveEvent(QMouseEvent *e)
     m_lastX = x;
     const qreal ms = qMax<qreal>(1, m_lastT.restart());
     m_speed = 0.6 * m_speed + 0.4 * (std::abs(dx) / ms);
-    // a quick hand moves further: up to 3 steps per mark
-    const qreal gain = qBound(1.0, 1.0 + (m_speed - 0.4) * 1.5, 3.0);
+    // a quick hand moves further: up to 3 steps per mark (at boost 100)
+    const qreal b = boost / 100.0;
+    const qreal gain = qBound(1.0, 1.0 + (m_speed - 0.4) * 1.5 * b, 1.0 + 2.0 * b);
     m_acc += dx * gain;
     offset += dx;
     const qreal step = stepPx();
@@ -662,6 +672,28 @@ FlipBox::FlipBox(Timeline *tl, QWidget *parent)
     scrub = new Scrubber;
     connect(scrub, &Scrubber::stepped, this, [this](int dir) { m_tl->step(dir); });
     lay->addWidget(scrub);
+    // 12-28 tuning session (user): two sliders to find the right flipping speed; the numbers that feel right
+    // become the new defaults and these go away
+    scrub->stepBase = qBound(4, setting("scrub_step", QString::number(int(STEP_BASE))).toInt(), 120);
+    scrub->boost = qBound(0, setting("scrub_boost", "100").toInt(), 200);
+    tune = new QWidget;
+    tune->setObjectName("tmScrubTune");
+    auto *tuneLay = new QHBoxLayout(tune);
+    tuneLay->setContentsMargins(0, 0, 0, 0);
+    tuneLay->setSpacing(6);
+    auto *dist = new ThickSlider("Px per frame", 4, 120, scrub->stepBase, " px", nullptr, int(150 * sizes().scale));
+    dist->setObjectName("tmScrubStep");
+    dist->setToolTip("TEST: how far to move for one frame (bigger = slower flipping)");
+    connect(dist, &ThickSlider::changed, this, [this](int v) { scrub->stepBase = v; });
+    connect(dist, &ThickSlider::released, this, [](int v) { setSetting("scrub_step", QString::number(v)); });
+    tuneLay->addWidget(dist);
+    auto *bst = new ThickSlider("Fast-hand boost", 0, 200, scrub->boost, "%", nullptr, int(150 * sizes().scale));
+    bst->setObjectName("tmScrubBoost");
+    bst->setToolTip("TEST: how much a quick hand flips further (0 = always one frame per step)");
+    connect(bst, &ThickSlider::changed, this, [this](int v) { scrub->boost = v; });
+    connect(bst, &ThickSlider::released, this, [](int v) { setSetting("scrub_boost", QString::number(v)); });
+    tuneLay->addWidget(bst);
+    lay->addWidget(tune);
     auto *mid = new QHBoxLayout;
     caption = new QLabel("Scrub");
     caption->setProperty("dim", QStringLiteral("true"));
@@ -865,6 +897,12 @@ Timeline::Timeline(Controller *ctrl, QWidget *parent)
     : QWidget(parent)
     , c(ctrl)
 {
+    m_settle.setSingleShot(true);
+    m_settle.setInterval(140);
+    connect(&m_settle, &QTimer::timeout, this, [this] {
+        KisImageSP image = c->image();
+        if (image && m_seekTo >= 0 && curTime(image) != m_seekTo) setCurTime(image, m_seekTo);
+    });
     setObjectName("tmTimeline");
     const int BTN = sizes().btn;
     const qreal S = sizes().scale;
@@ -897,11 +935,12 @@ Timeline::Timeline(Controller *ctrl, QWidget *parent)
         row->addWidget(b);
         return b;
     };
-    auto actFn = [](const QString &a) { return std::function<void()>([a] { act(a); }); };
+    auto actFn = [this](const QString &a) { return std::function<void()>([this, a] { settle(); act(a); }); };
 
     addKey = btn("tmTlAdd", "tl_add", "New empty drawing (hold = more)", nullptr);
     m_addHold = new LongPress(addKey, [this] { addMenu(); });
     connect(addKey, &QToolButton::clicked, this, [this] {
+        settle();
         if (!m_addHold->fired()) act("add_blank_frame");
     });
     btn("tmTlDup", "tl_dup", "Copy this drawing to a new keyframe", actFn("add_duplicate_frame"));
@@ -1109,7 +1148,7 @@ void Timeline::step(int direction, int byDrawing)
     if (!image) return;
     KisNodeSP node = c->activeNode();
     const bool byKey = byDrawing < 0 ? flip->byKeys() : byDrawing > 0;
-    const int cur = curTime(image);
+    const int cur = shown();          // the frame on screen (the picture's own time may follow a moment later)
     if (byKey && node && node->isAnimated()) {
         const QList<int> ks = keyTimes(node);
         if (direction < 0) {
@@ -1200,17 +1239,45 @@ void Timeline::playTick()
 void Timeline::go(int frame)
 {
     KisImageSP image = c->image();
-    if (image && curTime(image) != frame) {
-        m_lastCurSet = false;
-        m_expect = frame;
-        setCurTime(image, frame);
-        showFrame();
+    if (!image || frame < 0) return;
+    if (shown() == frame && curTime(image) == frame) return;
+    m_lastCurSet = false;
+    m_expect = frame;
+    m_seekTo = frame;
+    QElapsedTimer perf;
+    perf.start();
+    KisPlaybackEngine *engine = KisPart::instance()->playbackEngine();
+    KisCanvas2 *cv = c->canvas();
+    static bool told = false;
+    if (!told && cv) {
+        told = true;
+        qWarning() << "TmPerf: animation frame cache" << (cv->frameCache() ? "on" : "OFF") << "engine"
+                   << (engine ? engine->metaObject()->className() : "none");
     }
+    if (engine && cv && cv->animationState() && cv->animationState()->displayProxy()
+        && settingBool("fast_flip", true)) {
+        // the cached picture of that frame, at once; Krita renders it only if it has none
+        engine->seek(frame, SEEK_PUSH_AUDIO);
+        m_settle.start();
+    } else {
+        setCurTime(image, frame);
+    }
+    showFrame();
+    if (perf.elapsed() > 8) qWarning() << "TmPerf: frame change took" << perf.elapsed() << "ms (to" << frame << ")";
+}
+
+void Timeline::settle()
+{
+    if (!m_settle.isActive()) return;
+    m_settle.stop();
+    KisImageSP image = c->image();
+    if (image && m_seekTo >= 0 && curTime(image) != m_seekTo) setCurTime(image, m_seekTo);
 }
 
 // ------------------------------------------------------------ keyframe actions
 void Timeline::addMenu()
 {
+    settle();       // a frame action works on the frame on screen
     QMenu *m = touchMenu(new QMenu(this));
     m->setAttribute(Qt::WA_DeleteOnClose);
     m->addAction(icon("tl_add"), "Empty drawing", this, [] { act("add_blank_frame"); });
@@ -1223,6 +1290,7 @@ void Timeline::addMenu()
 
 void Timeline::keyMenu(int frame, const QPoint &gpos)
 {
+    settle();       // a frame action works on the frame on screen
     KisImageSP image = c->image();
     if (!image) return;
     setCurTime(image, frame);
@@ -1247,6 +1315,7 @@ void Timeline::keyMenu(int frame, const QPoint &gpos)
 
 void Timeline::copyDrawing(int frame)
 {
+    settle();       // a frame action works on the frame on screen
     // the drawing on screen at that frame: its keyframe (a held frame shows the key before it)
     KisNodeSP node = c->activeNode();
     if (!node) return;
@@ -1264,6 +1333,7 @@ void Timeline::copyDrawing(int frame)
 
 void Timeline::pasteDrawing(int frame)
 {
+    settle();       // a frame action works on the frame on screen
     KisImageSP image = c->image();
     KisNodeSP node = c->activeNode();
     KisNodeSP from = m_clipNode.toStrongRef();
@@ -1301,6 +1371,7 @@ void Timeline::forget()
 
 void Timeline::deleteKeys(QList<int> frames)
 {
+    settle();
     KisImageSP image = c->image();
     if (!image) return;
     KisNodeSP node = c->activeNode();
@@ -1327,6 +1398,7 @@ void Timeline::deleteKeys(QList<int> frames)
 
 void Timeline::clearFrame(int frame)
 {
+    settle();       // a frame action works on the frame on screen
     KisImageSP image = c->image();
     if (!image) return;
     if (frame >= 0 && frame != curTime(image)) setCurTime(image, frame);

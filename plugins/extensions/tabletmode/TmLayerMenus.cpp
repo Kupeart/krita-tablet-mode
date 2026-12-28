@@ -383,10 +383,8 @@ void BlendPanel::mouseReleaseEvent(QMouseEvent *e) { e->accept(); }
 
 bool BlendPanel::event(QEvent *e)
 {
-    if (e->type() == QEvent::TouchBegin) {
-        e->accept();
-        return true;
-    }
+    // 12-28: touches are not taken here any more (that stopped a finger from picking a mode); the layer list
+    // behind leaves alone whatever lands on this panel
     return LayerPopover::event(e);
 }
 

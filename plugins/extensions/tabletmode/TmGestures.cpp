@@ -4,6 +4,8 @@
 #include <cmath>
 
 #include "TmGestures.h"
+#include "TmSidebar.h"
+#include "TmTimeline.h"
 #include "TmAfterStroke.h"
 #include "TmController.h"
 #include "TmDock.h"
@@ -34,13 +36,14 @@ const GestureAction GESTURE_ACTIONS[] = {
     {"undo_rep", "Rapid undo"}, {"redo_rep", "Rapid redo"}, {"wheel", "Floating wheel"},
     {"clipboard", "Cut / copy menu"}, {"fit", "Fit to screen"}, {"frames", "Scrub frames"},
     {"clean", "Clean canvas"}, {"mirror", "Mirror view"},
+    {"brush_size", "Brush size (drag up / down)"}, {"opflow", "Opacity or flow (drag sideways)"},
 };
 const int GESTURE_ACTION_COUNT = int(sizeof(GESTURE_ACTIONS) / sizeof(GESTURE_ACTIONS[0]));
 
 const GestureDef GESTURES[] = {
     {"one_hold", "One finger hold", "eyedropper"}, {"two_hold", "Two-finger hold", "undo_rep"},
-    {"three_hold", "Three-finger hold", "redo_rep"}, {"three_down", "Three fingers down", "clipboard"},
-    {"three_side", "Three fingers sideways", "frames"}, {"four_tap", "Four-finger tap", "wheel"},
+    {"three_hold", "Three-finger hold", "redo_rep"}, {"three_down", "Three fingers up / down", "brush_size"},
+    {"three_side", "Three fingers sideways", "opflow"}, {"four_tap", "Four-finger tap", "wheel"},
     {"quick_pinch", "Quick pinch in", "fit"},
 };
 const int GESTURE_COUNT = int(sizeof(GESTURES) / sizeof(GESTURES[0]));
@@ -57,7 +60,15 @@ QList<GestureAction> gestureActionsFor(const QString &key)
 {
     QList<GestureAction> out;
     for (const GestureAction &a : GESTURE_ACTIONS) {
-        if (QString(a.key) != "frames" || key == "three_side") out << a;
+        // the drags only fit their own direction
+        const QString k = a.key;
+        if (k == "frames" || k == "opflow") {
+            if (key == "three_side") out << a;
+        } else if (k == "brush_size") {
+            if (key == "three_down") out << a;
+        } else {
+            out << a;
+        }
     }
     return out;
 }
@@ -225,6 +236,9 @@ bool CanvasWatcher::eventFilter(QObject *obj, QEvent *ev)
     if (t == QEvent::Enter || t == QEvent::FocusIn || t == QEvent::TabletEnterProximity) toFront(obj);
     const bool penOrMouse = t == QEvent::TabletPress || t == QEvent::TabletRelease
         || t == QEvent::MouseButtonPress || t == QEvent::MouseButtonRelease;
+    // 12-28: right after a quick flip the picture's own time can still be on the frame before: drawing now
+    // must land on the frame on screen
+    if ((t == QEvent::TabletPress || t == QEvent::MouseButtonPress) && c->timeline) c->timeline->settle();
     if (penOrMouse && penHandle(c, ev)) return true;
     if (c->selAssist && c->selAssist->handle(obj, ev)) return true;
     if (c->lasso && c->lasso->handle(obj, ev)) return true;
@@ -290,6 +304,7 @@ void CanvasWatcher::touch(QObject *obj, QTouchEvent *ev)
         m_moved = false;
         m_hasFrameX = false;
         m_gap0 = m_gap = 0.0;
+        m_axis = 0;
     }
     for (const auto &tp : pts) {
         if (!m_starts.contains(tp.id())) m_starts[tp.id()] = tp.pos();
@@ -326,14 +341,34 @@ void CanvasWatcher::touch(QObject *obj, QTouchEvent *ev)
         }
         if (n == 3 && !m_done) {
             qreal dx = 0, dy = 0;
+            QPointF mid;
             for (const auto &tp : pts) {
                 dx += m_pos[tp.id()].x() - m_starts[tp.id()].x();
                 dy += m_pos[tp.id()].y() - m_starts[tp.id()].y();
+                mid += m_pos[tp.id()];
             }
             dx /= 3;
             dy /= 3;
+            mid /= 3;
             const QPoint gfirst = w ? w->mapToGlobal(pts[0].pos().toPoint()) : QPoint();
-            if (dy > 80 && qAbs(dy) > 2 * qAbs(dx)) {
+            const QPoint gmid = w ? w->mapToGlobal(mid.toPoint()) : QPoint();
+            // 12-28: three fingers up / down = brush size, sideways = opacity or flow, as long as they move.
+            // The direction is chosen once, after a short move, and kept.
+            const bool sizeDrag = gestureActionFor("three_down") == "brush_size";
+            const bool opDrag = gestureActionFor("three_side") == "opflow";
+            if (!m_axis && (sizeDrag || opDrag)) {
+                if (qAbs(dy) > 24 && qAbs(dy) > 1.5 * qAbs(dx)) m_axis = 2;
+                else if (qAbs(dx) > 24 && qAbs(dx) > 1.5 * qAbs(dy)) m_axis = 1;
+                if (m_axis) {
+                    m_axis0 = m_axis == 2 ? dy : dx;
+                    if (c->strip) c->strip->gestureBegin();
+                }
+            }
+            if (m_axis == 2 && sizeDrag) {
+                if (c->strip) c->strip->gestureSize(-(dy - m_axis0), gmid);
+            } else if (m_axis == 1 && opDrag) {
+                if (c->strip) c->strip->gestureOpacity(dx - m_axis0, gmid);
+            } else if (dy > 80 && qAbs(dy) > 2 * qAbs(dx) && !sizeDrag) {
                 m_done = true;
                 run("three_down", gfirst, w != nullptr);
             } else if (qAbs(dx) > 50 && qAbs(dx) > 2 * qAbs(dy) && gestureActionFor("three_side") == "frames") {
@@ -354,6 +389,8 @@ void CanvasWatcher::touch(QObject *obj, QTouchEvent *ev)
     } else {
         m_hold.stop();
         m_repeat.stop();
+        if (m_axis && c->strip) c->strip->gestureEnd();
+        m_axis = 0;
         if (t == QEvent::TouchEnd && !m_done) {
             if (m_maxPts >= 4 && !m_moved && m_t.elapsed() < 600) {
                 run("four_tap", w ? w->mapToGlobal(m_first.toPoint()) : QPoint(), w != nullptr);

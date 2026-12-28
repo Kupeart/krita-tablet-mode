@@ -78,6 +78,8 @@ private:
     bool m_hasFrameX = false;
     qreal m_frameX = 0;
     qreal m_gap0 = 0;
+    int m_axis = 0;             ///< three-finger drag: 0 = not chosen yet, 1 = sideways, 2 = up / down
+    qreal m_axis0 = 0;
     qreal m_gap = 0;
     QPointer<QObject> m_widget;
     QPointF m_first;

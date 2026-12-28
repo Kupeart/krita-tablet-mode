@@ -70,6 +70,7 @@ private:
         quint64 serial = 0;
     };
     Ghost *ghost(KisNodeSP node, KisImageSP image, int t, const QColor &color);
+    Ghost *cachedGhost(KisNodeSP node, int t, const QColor &color);     ///< nullptr = not made yet
     static const QImage &level(Ghost *g, int lv);
     void watch();
     void prefetchStep();
@@ -103,6 +104,10 @@ private:
     QThreadPool m_pool;
     QTimer m_ready;                     ///< ghosts arrived: show them (several at once = one redraw)
     quint64 m_serial = 0;
+    // 12-28: flipping fast = only the ghosts already made are drawn; the rest once the hand pauses
+    QElapsedTimer m_flipT;
+    bool m_hurry = false;
+    QTimer m_calm;
 };
 
 }

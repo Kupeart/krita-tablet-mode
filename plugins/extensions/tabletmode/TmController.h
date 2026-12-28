@@ -187,7 +187,7 @@ public:
     void stopSampling();
     void canvasReleased();
     void canvasPressed();
-    void sizePreview(qreal px);           ///< px < 0 hides the circle
+    void sizePreview(qreal px, const QPoint &at = QPoint());   ///< px < 0 hides the circle; at: see SizePreview
     void quickMenu(const QPoint &gpos);
     void toolOptions();
     void lassoChanged();

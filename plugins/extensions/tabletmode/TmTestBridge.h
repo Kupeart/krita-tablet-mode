@@ -27,6 +27,8 @@ public:
 public Q_SLOTS:
     bool touchDrag(const QString &widget, int x0, int y0, int x1, int y1, int steps);
     bool touchTap(const QString &widget, int x, int y);
+    /// `fingers` fingers side by side (60 px apart) around (x, y), all moved by (dx, dy) together
+    bool touchFingers(const QString &widget, int fingers, int x, int y, int dx, int dy, int steps);
     /// two fingers around (cx, cy), radius r: turned by `degrees` and spread by `scale`
     Q_INVOKABLE bool touchTwist(const QString &widget, int cx, int cy, int r, double degrees, double scale, int steps);
     bool mouseDrag(const QString &widget, int x0, int y0, int x1, int y1, int steps);
@@ -38,6 +40,8 @@ public Q_SLOTS:
 
     /// a pen path through points "fx,fy;fx,fy;..." (fractions of the widget), `steps` moves per segment
     bool penPath(const QString &widget, const QString &points, double pressure, int steps);
+    /// opens the layers panel's blend mode panel for the active layer (12-28: the pen could not pick a mode)
+    bool openLayerBlend();
 
 private:
     explicit TestBridge(QObject *parent);

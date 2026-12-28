@@ -161,6 +161,10 @@ class Scrubber : public QWidget
 public:
     explicit Scrubber(QWidget *parent = nullptr);
     qreal offset = 0;           ///< how far the ruler has moved (for drawing it)
+    /// 12-28 tuning session (temporary sliders in the flip box): px of hand movement per frame, and how much a
+    /// quick hand speeds it up (100 = as before, 0 = never faster)
+    int stepBase = 20;
+    int boost = 100;
 Q_SIGNALS:
     void stepped(int dir);
 protected:
@@ -198,6 +202,7 @@ public:
     void syncMode();
     QLabel *counter;
     QString playIcon;
+    QWidget *tune = nullptr;        ///< 12-28: the scrub speed test sliders (temporary)
 private:
     Timeline *m_tl;
 };
@@ -259,6 +264,10 @@ public:
     void showFrame();
     void sync();
     int shown() const;
+    /// 12-28: flipping shows Krita's cached picture of the frame at once (like Krita's own timeline when
+    /// scrubbing) and switches the picture's real time once the hand stops; settle() does that switch now
+    /// (before drawing, or a frame action)
+    void settle();
 
     Controller *c;
     TlView view;
@@ -283,6 +292,8 @@ private:
     void pasteDrawing(int frame);          ///< -1 = the current frame
     KisNodeWSP m_clipNode;
     int m_clipTime = -1;
+    QTimer m_settle;            ///< the real time switch after a quick flip (see settle())
+    int m_seekTo = -1;
     void toggleFloat();
     void flipMoved();
     void gripMoved();

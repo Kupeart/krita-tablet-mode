@@ -3,6 +3,9 @@
  */
 #include "TmOnion.h"
 
+#include <QDebug>
+#include <QElapsedTimer>
+
 #include <QCoreApplication>
 #include <QMainWindow>
 #include <QPointer>
@@ -83,6 +86,13 @@ OnionOverlay::OnionOverlay(Controller *ctrl, QWidget *parent)
     m_prefetch.setSingleShot(true);
     m_prefetch.setInterval(30);
     connect(&m_prefetch, &QTimer::timeout, this, &OnionOverlay::prefetchStep);
+    m_calm.setSingleShot(true);
+    m_calm.setInterval(130);
+    connect(&m_calm, &QTimer::timeout, this, [this] {
+        m_hurry = false;
+        m_compSig.clear();
+        follow();
+    });
     m_pool.setMaxThreadCount(1);        // one helper: the rest of the tablet keeps drawing smoothly
     m_ready.setSingleShot(true);
     m_ready.setInterval(15);
@@ -97,7 +107,7 @@ void OnionOverlay::watch()
     // cheap checks only; follow() does the work when something really changed
     KisImageSP image = c->image();
     if (!image || !on || playing) return;
-    const int cur = curTime(image);
+    const int cur = Tl::shownFrame(c->canvas(), image);
     QTransform tr;
     const bool moved = transform(&tr) && tr != m_lastTr;
     if (cur != m_lastCur || moved) follow();
@@ -108,6 +118,10 @@ void OnionOverlay::prefetchStep()
     KisImageSP image = c->image();
     KisNodeSP node = image ? c->activeNode() : KisNodeSP();
     if (!node || !on || playing || m_wanted.isEmpty()) return;
+    if (m_hurry) {                      // still flipping fast: later
+        m_prefetch.start();
+        return;
+    }
     const auto w = m_wanted.takeFirst();
     ghost(node, image, w.first, QColor::fromRgb(w.second));
     if (!m_wanted.isEmpty()) m_prefetch.start();
@@ -139,7 +153,7 @@ void OnionOverlay::edited()
         return;
     }
     const QString id = nid(node);
-    const int cur = curTime(image);
+    const int cur = Tl::shownFrame(c->canvas(), image);
     // painting on a held frame with auto-key on makes a new key: read the keys again
     m_keysOfSet = false;
     const int act = activeKey(keys(node, image), cur);
@@ -176,7 +190,7 @@ void OnionOverlay::setPlaying(bool p)
 QList<int> OnionOverlay::keys(KisNodeSP node, KisImageSP image)
 {
     const QString who = QString::number(quintptr(image.data())) + "|" + nid(node);
-    const int cur = curTime(image);
+    const int cur = Tl::shownFrame(c->canvas(), image);
     if (!m_keysOfSet || m_keysOf != who || (!m_keys.isEmpty() && cur > m_keys.last() && cur != m_keysAt)) {
         m_keys = keyTimes(node);
         m_keysOf = who;
@@ -198,7 +212,7 @@ void OnionOverlay::neighbours(KisNodeSP node, KisImageSP image, const Tl::OnionO
                               QList<int> *before, QList<int> *after)
 {
     const QList<int> ks = keys(node, image);
-    const int cur = curTime(image);
+    const int cur = Tl::shownFrame(c->canvas(), image);
     *act = activeKey(ks, cur);
     before->clear();
     after->clear();
@@ -221,7 +235,10 @@ OnionOverlay::Ghost *OnionOverlay::ghost(KisNodeSP node, KisImageSP image, int t
     g.color = color.rgb();
     QPoint off;
     // reading the drawing has to happen here (Krita's data); the slow per-pixel work goes to the helper
+    QElapsedTimer perf;
+    perf.start();
     const QImage src = frameDrawing(node, t, QRect(0, 0, image->width(), image->height()), &off);
+    if (perf.elapsed() > 8) qWarning() << "TmPerf: reading drawing" << t << "for the onion took" << perf.elapsed() << "ms";
     if (!src.isNull()) {
         g.off = off;
         g.pending = true;
@@ -247,6 +264,12 @@ void OnionOverlay::ghostMade(const QString &k, quint64 serial, const QVector<QIm
     it->pending = false;
     it->none = false;
     if (!m_ready.isActive()) m_ready.start();
+}
+
+OnionOverlay::Ghost *OnionOverlay::cachedGhost(KisNodeSP node, int t, const QColor &color)
+{
+    auto it = m_ghosts.find(ghostKey(nid(node), t) + "|" + QString::number(color.rgb()));
+    return it == m_ghosts.end() ? nullptr : &it.value();
 }
 
 const QImage &OnionOverlay::level(Ghost *g, int lv)
@@ -307,9 +330,25 @@ void OnionOverlay::follow()
 
 bool OnionOverlay::compose(KisImageSP image, KisNodeSP node, QWidget *cv)
 {
+    QElapsedTimer perf;
+    perf.start();
+    struct Report {
+        QElapsedTimer &t;
+        const bool &hurry;
+        ~Report() {
+            if (t.elapsed() > 8) qWarning() << "TmPerf: onion took" << t.elapsed() << "ms" << (hurry ? "(flipping fast)" : "");
+        }
+    } report{perf, m_hurry};
     const Tl::OnionOptions opts = options();
     QTransform tr;
-    m_lastCur = curTime(image);
+    const int shownNow = Tl::shownFrame(c->canvas(), image);
+    if (shownNow != m_lastCur) {
+        // a new frame less than ~0.1 s after the last one: the hand is flipping fast
+        m_hurry = m_flipT.isValid() && m_flipT.elapsed() < 110;
+        m_flipT.start();
+        if (m_hurry) m_calm.start();
+    }
+    m_lastCur = shownNow;
     if (!opts.valid || !opts.opacity || !transform(&tr)) {
         const bool was = !m_comp.isNull();
         m_comp = QImage();
@@ -383,7 +422,7 @@ bool OnionOverlay::compose(KisImageSP image, KisNodeSP node, QWidget *cv)
     for (int gi = 0; gi < 2; ++gi) {
         const QList<int> &group = *groups[gi];
         for (int i = group.size() - 1; i >= 0; --i) {
-            Ghost *g = ghost(node, image, group[i], cols[gi]);
+            Ghost *g = m_hurry ? cachedGhost(node, group[i], cols[gi]) : ghost(node, image, group[i], cols[gi]);
             if (!g || g->none) continue;
             draws << Draw{g, qMax(0.1, base * (1.0 - 0.3 * i))};
             box |= tr.mapRect(QRectF(QPointF(g->off), QSizeF(g->img[0].size())));

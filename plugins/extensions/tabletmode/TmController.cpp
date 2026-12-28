@@ -1671,7 +1671,7 @@ void Controller::canvasPressed()
     if (docksMgr) docksMgr->closeUnpinned();
 }
 
-void Controller::sizePreview(qreal px)
+void Controller::sizePreview(qreal px, const QPoint &at)
 {
     if (!preview) return;
     if (px < 0) {
@@ -1684,7 +1684,7 @@ void Controller::sizePreview(qreal px)
         const qreal a = QLineF(t.map(QPointF(0, 0)), t.map(QPointF(100, 0))).length();
         if (a > 0) scale = a / 100.0;
     }
-    preview->showSize(px * scale);
+    preview->showSize(px * scale, at);
 }
 
 void Controller::quickMenu(const QPoint &gpos)
