@@ -9,6 +9,16 @@ animation tools you can use with a pen and your fingers.
 
 **Status: alpha (v0.1.0-alpha).** Expect bugs. Save often.
 
+## Screenshots
+
+![Drawing a portrait on the tablet, with the references panel (blurred here) on the left and the layers panel on the right](pics/tablet-mode/drawing.jpg)
+
+*Drawing with the references and layers panels open. The reference photos are blurred for this picture.*
+
+![The brushes panel, with brush categories on the left and stroke previews on the right](pics/tablet-mode/brushes.jpg)
+
+*The brushes panel: categories and stroke previews.*
+
 ## Install
 
 1. Download the APK from the [Releases](../../releases) page (`arm64-v8a`, for most Android tablets from the last
